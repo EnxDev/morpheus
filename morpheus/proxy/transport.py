@@ -164,6 +164,53 @@ class PlainJsonRpcTransport(DownstreamTransport):
         return data.get("result", data)
 
 
+# ── No-backend stub ─────────────────────────────────────────────────────────
+
+
+class NoBackendConfiguredError(RuntimeError):
+    """Raised by ``StubTransport.call_tool`` when no real downstream is wired.
+
+    The proxy still exists; it just has nowhere to forward calls. This is
+    distinct from a network error — there is no network attempt at all.
+    Callers (the executor) must catch this explicitly and surface it as a
+    resolution-time configuration issue rather than a runtime failure.
+    """
+
+
+class StubTransport(DownstreamTransport):
+    """A no-op transport for in-process ``MorpheusProxy`` instances that
+    have no real downstream URL.
+
+    ``list_tools()`` returns an empty catalogue (so ``ToolDiscovery``
+    reports zero tools and ``schema_lookup`` consistently returns None).
+    ``call_tool()`` raises :class:`NoBackendConfiguredError` immediately —
+    no network attempt, no audit-noisy retry loop.
+
+    Constructed by ``MorpheusProxy.__init__`` when the URL argument is
+    ``None`` or empty. See the proxy module's docstring for the
+    "proxy always exists; backend is runtime-conditional" rationale.
+    """
+
+    name = "stub"
+
+    def __init__(self) -> None:
+        self._server_url = ""
+
+    @property
+    def server_url(self) -> str:
+        return self._server_url
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return []
+
+    def call_tool(self, tool_name: str, arguments: dict) -> Any:
+        raise NoBackendConfiguredError(
+            f"MorpheusProxy has no real downstream configured; "
+            f"cannot dispatch tool '{tool_name}'. Set MORPHEUS_REAL_SERVER "
+            f"or pass a URL/transport to MorpheusProxy()."
+        )
+
+
 # ── StreamableHttpTransport ──────────────────────────────────────────────────
 
 # SDK imports are local-to-the-class to keep the plain-JSON-RPC path free of

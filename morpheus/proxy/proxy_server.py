@@ -17,7 +17,7 @@ from typing import Any, Callable
 from audit.logger import AuditLogger
 from proxy.discovery import ToolDiscovery, ToolDefinition
 from proxy.policy_checker import PolicyChecker, ActionDecision
-from proxy.transport import DownstreamTransport, PlainJsonRpcTransport
+from proxy.transport import DownstreamTransport, PlainJsonRpcTransport, StubTransport
 
 
 class MorpheusProxy:
@@ -31,16 +31,27 @@ class MorpheusProxy:
 
     def __init__(
         self,
-        real_server_or_transport: str | DownstreamTransport,
+        real_server_or_transport: str | DownstreamTransport | None = None,
         policy_checker: PolicyChecker | None = None,
         logger: AuditLogger | None = None,
     ) -> None:
+        # Three construction modes:
+        #  - DownstreamTransport instance: use as-is (test fixtures, advanced wiring).
+        #  - URL string (non-empty): construct a PlainJsonRpcTransport.
+        #  - None or empty string: construct a StubTransport. The proxy
+        #    exists, has an empty tool catalogue, and call_tool() raises
+        #    NoBackendConfiguredError. This is the in-process case where
+        #    main.py wants a single MorpheusProxy reference but no real
+        #    downstream has been configured.
         if isinstance(real_server_or_transport, DownstreamTransport):
             self._transport = real_server_or_transport
             self._real_server_url = getattr(real_server_or_transport, "server_url", "")
-        else:
+        elif real_server_or_transport:
             self._real_server_url = real_server_or_transport.rstrip("/")
             self._transport = PlainJsonRpcTransport(self._real_server_url)
+        else:
+            self._real_server_url = ""
+            self._transport = StubTransport()
         self._logger = logger or AuditLogger()
         # Share the same transport instance with ToolDiscovery so a single
         # downstream session (when streamable-http is used) serves both the

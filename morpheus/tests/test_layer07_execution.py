@@ -24,12 +24,50 @@ def register(run_fn=run):
             assert len(plan) > 0, f"No plan for {action}"
 
     def test_7_3():
+        # Post-resolver-swap: execute_plan resolves arguments first, then
+        # dispatches each ResolvedCall through MorpheusProxy.call_tool.
+        # This test runs against a stub-backed proxy (no real downstream),
+        # which exercises the resolution path end-to-end and surfaces the
+        # documented "no backend configured" boundary at dispatch time.
+        from intent.schema import DynamicIntent, Hypothesis
+        from proxy.proxy_server import MorpheusProxy
+
         config = DomainRegistry.default()
         plan = build_plan("query_chart", config)
+        capability = next(c for c in config.capabilities if c.action == "query_chart")
+
+        # Build a fully-resolved intent so resolution succeeds and the
+        # failure surfaces at dispatch (the stub transport), not earlier.
+        intent_data = {
+            f.name: [Hypothesis(value=f"val_{f.name}", confidence=0.95)]
+            for f in config.fields
+        }
+        intent = DynamicIntent(config.field_names, intent_data)
+
+        proxy = MorpheusProxy()  # StubTransport — empty catalogue
         logger = AuditLogger()
-        execute_plan(plan, logger)
+        ok = execute_plan(
+            plan, logger,
+            intent=intent,
+            capability=capability,
+            domain_config=config,
+            proxy=proxy,
+            controls_active={"action_validation": True, "coherence_check": True},
+        )
+
         events = [e.event_type for e in logger.get_events()]
-        assert "step_started" in events or "step_completed" in events
+        assert ok is False, "stub-backed dispatch must not report plan success"
+        # Resolution phase should fail-fast on schema_absent: the stub
+        # proxy's get_proxied_tools() returns [], so schema_lookup yields
+        # None, and resolve_step_arguments returns ResolutionError(
+        # reason='schema_absent') for the first step. No step_started
+        # events should fire.
+        assert "plan_resolution_started" in events
+        assert "arguments_resolution_failed" in events
+        assert "plan_resolution_complete" in events
+        assert "step_started" not in events, (
+            "Resolution failed; no step_started should fire (fail-fast)"
+        )
 
     def test_7_4():
         config = DomainRegistry.default()

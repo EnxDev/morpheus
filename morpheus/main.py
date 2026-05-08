@@ -33,12 +33,22 @@ from domain.registry import DomainRegistry
 from domain.config import DomainConfig
 from controls import ControlManager
 from proxy.policy_checker import PolicyChecker
+from proxy.proxy_server import MorpheusProxy
 from policies.ibac import IntentPolicyMapper, DeterministicEvaluator, TupleTemplate
 
 app = FastAPI(title="Intent Guard")
 
-# Policy checker for Control 2 (action validation)
-_policy_checker = PolicyChecker()
+# Single MorpheusProxy reference for the executor's dispatch path.
+# When MORPHEUS_REAL_SERVER is set, a real backend is configured at
+# startup. When unset (the default in tests and in dev runs without a
+# downstream MCP server), MorpheusProxy(None) constructs a StubTransport
+# whose call_tool() raises NoBackendConfiguredError on dispatch — the
+# proxy still exists, has an empty catalogue, and the executor surfaces
+# the missing-backend condition as a clear audit event rather than a
+# silent simulated success.
+_real_server = os.environ.get("MORPHEUS_REAL_SERVER", "")
+_proxy = MorpheusProxy(_real_server or None)
+
 _plan_reviewer = PlanReviewer()
 _ibac_mapper = IntentPolicyMapper()
 _ibac_evaluator = DeterministicEvaluator()
@@ -330,38 +340,20 @@ async def api_decide(req: DecideRequest):
 
     action_name = result["action"]
 
-    # ── Control 2: Action Validation ─────────────────────────────────────
-    # Run the selected action through the policy checker with the
-    # validated intent, so we can verify coherence before execution.
-    action_decision = _policy_checker.check_action(
-        tool_name=action_name,
-        arguments=result.get("explained", {}),
-        original_intent=req.intent,
-        controls_active=controls.to_dict(),
-    )
-
-    logger.log("action_validated", {
-        "request_id": request_id,
-        "action": action_name,
-        "decision": action_decision.status,
-        "reason": action_decision.reason,
-        "risk_level": action_decision.risk_level,
-        "controls_active": controls.to_dict(),
-        "policy_applied": action_decision.policy_applied,
-    })
-
-    if action_decision.status == "blocked":
-        return DecideResponse(
-            action=action_name,
-            score=result["score"],
-            explained=result["explained"],
-            audit_log=logger.last(5),
-            action_validation={
-                "status": "blocked",
-                "reason": action_decision.reason,
-                "risk_level": action_decision.risk_level,
-            },
-        )
+    # ── Removed: pre-resolver Control 2 call ────────────────────────────
+    # Historical note: this point in the flow used to call
+    # _policy_checker.check_action(arguments=result["explained"], ...) —
+    # passing the decision engine's per-field confidence-score breakdown
+    # as the "tool arguments" to scan. That was the wiring bug Layer 14.2
+    # was built to catch: D1's regex injection scan only fires on string
+    # values, and float scores never trip it; D2 had no schema registered
+    # on this PolicyChecker; D3's hardened prompt put the scores in the
+    # adversarial-candidate slot instead of real arguments.
+    #
+    # After the resolver+executor swap, Control 2 enforcement happens at
+    # the proxy hop inside execute_plan, against the resolver's resolved
+    # tool arguments — which carry user-influenced strings and so are the
+    # right input for the deterministic D1 + D2 + D3 layers.
 
     # ── Build and review plan before execution ──────────────────────────
     plan = build_plan(action_name, config)
@@ -382,9 +374,9 @@ async def api_decide(req: DecideRequest):
             explained=result["explained"],
             audit_log=logger.last(5),
             action_validation={
-                "status": action_decision.status,
-                "reason": action_decision.reason,
-                "risk_level": action_decision.risk_level,
+                "status": "blocked",
+                "reason": "Plan review blocked execution",
+                "risk_level": "unknown",
             },
             plan_review=review.to_dict(),
         )
@@ -479,26 +471,62 @@ async def api_decide(req: DecideRequest):
     logger.log("decision_made", {
         "request_id": request_id,
         "action": action_name,
-        "decision": action_decision.status,
+        "decision": "approved",
         "controls_active": controls.to_dict(),
         "ibac_tuples": ibac_result,
-    }, policy_applied=action_decision.policy_applied or "decision_engine")
+    }, policy_applied="decision_engine")
 
     plan_logger = AuditLogger()
     plan_logger.log("execution_started", {"request_id": request_id, "action": action_name})
-    execute_plan(plan, plan_logger)
+    # Resolver-and-dispatch: execute_plan owns argument resolution AND
+    # dispatch through MorpheusProxy.call_tool, which is where Control 2
+    # (L1 + L2 D1/D2/D3) actually runs against resolved tool arguments.
+    # See Layer 14.2 for the contract this swap satisfies.
+    execute_plan(
+        plan,
+        plan_logger,
+        intent=intent,
+        capability=capability,
+        domain_config=config,
+        proxy=_proxy,
+        controls_active=controls.to_dict(),
+    )
     plan_logger.log("execution_finished", {"request_id": request_id})
+
+    # Action-level verdict is now derived from the audit trail rather
+    # than from a pre-execution Control 2 sentinel: any step_failed or
+    # arguments_resolution_failed event downgrades the overall verdict.
+    # The detailed reason lives in the audit_log; this top-level field
+    # gives the caller a one-shot summary.
+    plan_events = plan_logger.get_events()
+    blocked_event = next(
+        (e for e in plan_events if e.event_type in (
+            "step_failed", "arguments_resolution_failed",
+        )),
+        None,
+    )
+    if blocked_event is not None:
+        action_validation = {
+            "status": "blocked",
+            "reason": (
+                blocked_event.payload.get("reason")
+                or f"Execution failed at {blocked_event.event_type}"
+            ),
+            "risk_level": "unknown",
+        }
+    else:
+        action_validation = {
+            "status": "approved",
+            "reason": "All gates passed; execution dispatched through proxy",
+            "risk_level": "unknown",
+        }
 
     return DecideResponse(
         action=action_name,
         score=result["score"],
         explained=result["explained"],
         audit_log=plan_logger.get_log(),
-        action_validation={
-            "status": action_decision.status,
-            "reason": action_decision.reason,
-            "risk_level": action_decision.risk_level,
-        },
+        action_validation=action_validation,
         plan_review=review.to_dict(),
     )
 
