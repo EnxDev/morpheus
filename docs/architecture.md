@@ -10,6 +10,11 @@ User Input
   v
 [Control 1: Input Validation]
   Sanitizer -> Parser -> Validator -> Confidence Check -> Clarifier -> Session Guard -> Decision Engine
+  (Sanitizer blocks suspicious input. Validator + Confidence Check are
+  descriptive at /api/parse — both surface their verdicts in the response
+  but neither short-circuits the pipeline at this gate. The actual
+  blocking happens later: at /api/decide for missing fields, and at the
+  proxy hop for tool-call dispatch via Control 2.)
   |
   v
 [Control 2: Action Validation]

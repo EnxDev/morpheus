@@ -200,6 +200,17 @@ async def api_parse(req: ParseRequest):
     controls = control_manager.get_controls()
 
     if controls.input_validation:
+        # NOTE: Control 1 gate is not wired here — both validate() and
+        # check() return descriptive data; neither blocks. The README
+        # and AGENTS.md describe validate() as "Control 1" structural
+        # validation, but result.is_valid never enters control flow at
+        # this site (it's surfaced in the response and forwarded to the
+        # caller). Open architectural question on the Tier-1 backlog:
+        # was validate() supposed to gate (missing early-return on
+        # is_valid=False + a validation_failed event)? Or is it
+        # descriptive by design and the "Control 1" framing in the docs
+        # needs to drop the gate-implying label? Resolve once the
+        # broader Control-1/Control-2 picture is clearer end-to-end.
         result = validate(intent, config)
         low = check(intent, config)
         decision = "approved"
@@ -208,12 +219,35 @@ async def api_parse(req: ParseRequest):
         low = []
         decision = "bypassed"
 
-    logger.log("confidence_checked", {
+    # Two events — one per logical step. Previously a single
+    # "confidence_checked" event carried policy_applied="confidence_policy"
+    # for both, which falsely advertised that only confidence was
+    # applied. Operators reading the audit trail now see both layers
+    # of Control 1 explicitly, with their separate verdicts.
+    validator_payload = {
         "request_id": request_id,
-        "low_confidence": low,
+        "is_valid": result.is_valid,
+        "errors": result.errors,
+        "warnings": result.warnings,
         "decision": decision,
         "controls_active": controls.to_dict(),
-    }, policy_applied="confidence_policy" if controls.input_validation else "bypassed")
+    }
+    logger.log(
+        "intent_validated",
+        validator_payload,
+        policy_applied="validator" if controls.input_validation else "bypassed",
+    )
+
+    logger.log(
+        "confidence_checked",
+        {
+            "request_id": request_id,
+            "low_confidence": low,
+            "decision": decision,
+            "controls_active": controls.to_dict(),
+        },
+        policy_applied="confidence_policy" if controls.input_validation else "bypassed",
+    )
 
     questions: dict[str, str] = {}
     for field_name in low:

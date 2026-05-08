@@ -50,8 +50,8 @@ Validates the user's intent before it reaches the model.
 User Input (natural language)
   -> Sanitizer          (prompt injection defense)
   -> Parser             (LLM -> multi-hypothesis intent with confidence per field)
-  -> Confidence Policy  (threshold check per field, domain-configurable)
-  -> Validator          (schema enforcement + structural coherence)
+  -> Validator          (structural integrity + LLM YES/NO; descriptive at /api/parse — does not block)
+  -> Confidence Policy  (threshold + ambiguity check per field; descriptive at /api/parse — does not block)
   -> Clarifier          (bounded loop, max iterations configurable)
   -> Confirmation       (show resolved intent to user — mandatory)
   -> validated intent

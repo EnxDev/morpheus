@@ -68,8 +68,8 @@ Validates the user's intent before it reaches the model.
 ```
 User Input (natural language)
   → Parser              (LLM → structured intent + confidence per field)
-  → Confidence Policy   (identifies fields below threshold)
-  → Validator           (schema + allowed values)
+  → Validator           (structural integrity + LLM YES/NO; descriptive, does not block at /api/parse)
+  → Confidence Policy   (identifies fields below threshold; descriptive, does not block at /api/parse)
   → Clarifier           (asks only what is missing, max 3 iterations)
   → validated intent
   → LLM
@@ -365,10 +365,10 @@ If a control is off and something executes, the audit trail records it explicitl
 ```
 User Input
   → [CONTROL 1]
-      Sanitizer (prompt injection, SQL injection, XSS, Unicode normalization)
+      Sanitizer (prompt injection, SQL injection, XSS, Unicode normalization) — blocks suspicious input
       → Parser
-      → Confidence Policy
-      → Validator
+      → Validator           (structural; descriptive, both records is_valid + errors/warnings — does not block at /api/parse)
+      → Confidence Policy   (identifies low-confidence + ambiguous fields; descriptive — does not block at /api/parse)
       → Clarifier (max 3 iterations)
       → Session Guard (cross-iteration anomaly detection)
   → validated prompt
