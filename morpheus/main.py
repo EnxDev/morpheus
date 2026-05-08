@@ -32,7 +32,6 @@ from audit.logger import AuditLogger, FileAuditSink, ConsoleAuditSink
 from domain.registry import DomainRegistry
 from domain.config import DomainConfig
 from controls import ControlManager
-from proxy.policy_checker import PolicyChecker
 from proxy.proxy_server import MorpheusProxy
 from policies.ibac import IntentPolicyMapper, DeterministicEvaluator, TupleTemplate
 
