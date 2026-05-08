@@ -181,10 +181,20 @@ class StubTransport(DownstreamTransport):
     """A no-op transport for in-process ``MorpheusProxy`` instances that
     have no real downstream URL.
 
-    ``list_tools()`` returns an empty catalogue (so ``ToolDiscovery``
-    reports zero tools and ``schema_lookup`` consistently returns None).
+    ``list_tools()`` returns ``tool_catalogue`` (empty list by default,
+    so ``ToolDiscovery`` reports zero tools and ``schema_lookup``
+    consistently returns None). Tests can pass a synthetic catalogue
+    to exercise the full discovery → policy_checker.set_tool_metadata
+    → resolver → proxy.call_tool wiring against in-memory schemas
+    without standing up a real downstream MCP server.
+
     ``call_tool()`` raises :class:`NoBackendConfiguredError` immediately —
-    no network attempt, no audit-noisy retry loop.
+    no network attempt, no audit-noisy retry loop. The catalogue is
+    cosmetic from the dispatch side: discovery + resolution see real
+    schemas, but any actual tool call fails with the same "no backend"
+    semantics as a catalogue-less stub. Tests that need a successful
+    dispatch must either configure a real downstream URL or use a
+    transport that implements ``call_tool``.
 
     Constructed by ``MorpheusProxy.__init__`` when the URL argument is
     ``None`` or empty. See the proxy module's docstring for the
@@ -193,15 +203,16 @@ class StubTransport(DownstreamTransport):
 
     name = "stub"
 
-    def __init__(self) -> None:
+    def __init__(self, tool_catalogue: list[dict] | None = None) -> None:
         self._server_url = ""
+        self._tool_catalogue = list(tool_catalogue) if tool_catalogue else []
 
     @property
     def server_url(self) -> str:
         return self._server_url
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return []
+        return list(self._tool_catalogue)
 
     def call_tool(self, tool_name: str, arguments: dict) -> Any:
         raise NoBackendConfiguredError(
