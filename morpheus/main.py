@@ -340,26 +340,57 @@ async def api_decide(req: DecideRequest):
 
     controls = control_manager.get_controls()
 
-    # ── Cumulative session coherence check ────────────────────────────
-    # If we have the original query and a session with clarification history,
-    # verify the final intent is still traceable to legitimate sources
-    # (original input + all clarification answers).
+    # ── Cumulative session coherence check (HARD GATE) ────────────────
+    # If we have the original query and a session with clarification
+    # history, verify the final intent is still traceable to legitimate
+    # sources (original input + all clarification answers). On detected
+    # anomaly: block the request with action_validation.status="blocked"
+    # and return — no decision engine, no plan review, no IBAC, no
+    # execution. By the time /api/decide runs the clarifier loop is
+    # done, so there's no productive recovery path: an anomaly here
+    # means the trail from input → clarified intent is no longer
+    # trustworthy, and the only safe move is abort.
+    #
+    # Historical note: this gate previously demoted the anomalous
+    # field's hypothesis to (value=None, confidence=0.0) and let the
+    # request proceed. The cascade through IBAC's per-tuple
+    # required_fields check provided partial protection — but only for
+    # demotions that landed on a field referenced by some capability's
+    # tuple template. Demotions on unreferenced fields silently
+    # authorised. The audit event fired but the gate was a no-op for
+    # those cases. The hard block fixes that.
     if req.session_id and req.original_query and req.session_id in _session_guards:
         guard = _session_guards[req.session_id]
         session_anomalies = guard.check_session_coherence(req.original_query)
         if session_anomalies:
+            anomalies_payload = [
+                {
+                    "field": a.field,
+                    "type": a.anomaly_type,
+                    "description": a.description,
+                }
+                for a in session_anomalies
+            ]
             logger.log("session_coherence_failed", {
                 "request_id": request_id,
                 "session_id": req.session_id,
-                "anomalies": [
-                    {"field": a.field, "type": a.anomaly_type, "description": a.description}
-                    for a in session_anomalies
-                ],
+                "anomalies": anomalies_payload,
             })
-            # Demote incoherent fields to confidence 0.0
-            for anomaly in session_anomalies:
-                from intent.schema import Hypothesis
-                intent.set_hypotheses(anomaly.field, [Hypothesis(value=None, confidence=0.0)])
+            return DecideResponse(
+                action=None,
+                score=0.0,
+                explained={},
+                audit_log=logger.last(5),
+                action_validation={
+                    "status": "blocked",
+                    "reason": (
+                        f"Session coherence anomaly: "
+                        f"{session_anomalies[0].description}"
+                    ),
+                    "risk_level": "high",
+                    "anomalies": anomalies_payload,
+                },
+            )
 
     result = select_action(intent, config)
     if result is None:
