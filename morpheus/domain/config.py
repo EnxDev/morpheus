@@ -32,6 +32,7 @@ class CapabilityDefinition:
     field_weights: dict[str, float]
     min_score: float = 0.5
     match_fields: dict[str, str | list[str]] = field(default_factory=dict)  # field_name → expected value(s)
+    arg_mappings: dict[str, str] = field(default_factory=dict)  # tool_arg_name → intent_field_name (resolver, layer 7b)
     authorized_tuples: list[dict] = field(default_factory=list)  # IBAC tuple templates
 
     def __post_init__(self):

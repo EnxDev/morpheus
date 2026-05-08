@@ -37,6 +37,7 @@ from tests.test_layer04_validator import register as reg04
 from tests.test_layer05_clarifier import register as reg05
 from tests.test_layer06_decision_engine import register as reg06
 from tests.test_layer07_execution import register as reg07
+from tests.test_layer07b_argument_resolver import register as reg07b
 from tests.test_layer08_audit_logger import register as reg08
 from tests.test_layer09_controls import register as reg09
 from tests.test_layer10_policy_checker import register as reg10
@@ -58,6 +59,7 @@ reg04(run)
 reg05(run)
 reg06(run)
 reg07(run)
+reg07b(run)
 reg08(run)
 reg09(run)
 reg10(run)
