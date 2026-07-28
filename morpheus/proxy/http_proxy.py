@@ -125,7 +125,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # Proxy is internal — restrict in production
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],  # DELETE: /proxy/task-authority revoke
     allow_headers=["Content-Type", "Authorization", "X-Proxy-Key"],
 )
 
@@ -479,8 +479,10 @@ def main():
         action="store_true",
         default=_truthy(os.environ.get("MORPHEUS_NO_ADMIN_MCP_TOOLS", "")),
         help=(
-            "Suppress the three management MCP tools (set_validated_intent, "
-            "get_proxy_status, get_proxy_audit). Default: exposed."
+            "Suppress the read-only management MCP tools "
+            "(get_proxy_status, get_proxy_audit). Default: exposed. "
+            "set_validated_intent is gated separately by "
+            "--allow-mcp-intent-write and is off by default."
         ),
     )
     parser.add_argument(
