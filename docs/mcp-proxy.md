@@ -321,7 +321,7 @@ evaluator = DeterministicEvaluator(
 ```
 
 The delegated-authority check at the proxy hop is **Level 0** — see
-[Task Authority](#level-0--task-authority) below.
+[Task Authority](#level-0--task-authority) above.
 
 ## Disabling Control 2
 
