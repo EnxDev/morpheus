@@ -83,6 +83,7 @@ Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 - `--capability-map` flag (`MORPHEUS_CAPABILITY_MAP`). Supplying a map activates Level 0; the gate starts closed and denies until a grant arrives.
 - New audit events: `task_authority_enabled`, `task_authority_granted`, `task_authority_revoked`.
 - Example capability map at `docs/examples/capability-map.example.json`.
+- `requirements-dev.txt` — the suite exercises every LLM provider adapter's import path, so `openai` is required to run it. A fresh `pip install -r requirements.txt` previously failed tests 12.2 and 12.3.
 - Test layer 17 (`tests/test_layer17_delegated_authority_e2e.py`, 16 tests) — the compromised-agent demo: Control 1 assumed dead, unauthorized tool attempted, nothing reaches the downstream. Includes the counterfactual (same call executes without Level 0) and a guard that fails the build if a task-authority tool is ever exposed over MCP.
 
 ### Fixed
@@ -97,6 +98,10 @@ Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 - One-shot session re-init on session-loss for the streamable-HTTP transport; best-effort session `DELETE` on proxy shutdown.
 - `mcp>=1.26,<2` promoted to a direct, pinned dependency.
 - Test layer 11b covering transport selection, plain JSON-RPC regression, streamable-HTTP against FastMCP, session lifecycle, and a guard against SDK drift on the session-terminated error code.
+
+### Changed — Python version
+
+- Development moved to **Python 3.11**. The supported floor remains **3.10+**; no 3.11-only syntax is used. The full suite passes on both.
 
 ### Changed
 

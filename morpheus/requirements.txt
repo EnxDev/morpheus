@@ -15,6 +15,7 @@ fastmcp
 # in the streamable-HTTP client API.
 mcp>=1.26,<2
 
-# Optional LLM providers (uncomment as needed)
+# Optional LLM providers (uncomment as needed).
+# Running the test suite requires these — see requirements-dev.txt.
 # openai
 # anthropic
