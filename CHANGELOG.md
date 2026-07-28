@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
+- **Control 2 Level 0 — task authority (delegated least privilege).** New
+  `morpheus/policies/task_authority.py` adds a deterministic authorization gate
+  that runs on every `tools/call` *before* Level 1 risk classification.
+
+  The gap it closes: Level 1 infers risk from the tool's name, so a tool called
+  `read_secrets` matches `read_*`, classifies LOW, and is auto-approved. Nothing
+  in the proxy asked whether the user had delegated `secrets.read` for the
+  current task. Level 0 asks exactly that, and blocks when the answer is no —
+  regardless of *why* the call was attempted, so it holds even when Control 1
+  and any upstream injection classifier have failed completely.
+
+  Three pieces: `CapabilityRegistry` (tool + arguments → normalized capability
+  and resource), `TaskAuthority` (the grant: allow / requires-confirmation /
+  deny, resource-scoped, expiring), and `TaskAuthorityGate` (the gate itself).
+
+  A `PolicyChecker` with no gate has no Level 0 and behaves exactly as before,
+  so existing deployments are unaffected until they opt in. Level 0 is **not**
+  subject to the `action_validation` toggle: Levels 1 and 2 are heuristics an
+  operator may disable, delegation is the boundary itself.
+
 - **IBAC fail-open fix for non-English step names.** Steps whose names did not match
   the English action-prefix list (e.g., `borrar_registros`, `lösche_eintrag`) were
   inferred as the most permissive action `execute` and could be silently authorised
@@ -37,8 +57,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 
+### Added — task authority (Control 2 Level 0)
+
+- New module `morpheus/policies/task_authority.py`: `CapabilityRegistry`, `CapabilityMapping`, `TaskAuthority`, `TaskAuthorityGate`, `AuthorityDecision`, and the `ALLOWED` / `REQUIRES_CONFIRMATION` / `DENIED` verdicts.
+- New `PolicyChecker(task_authority_gate=...)` constructor parameter, plus `set_task_authority_gate()` and a `task_authority_gate` property. Defaults to `None`, in which case Level 0 does not exist and behavior is unchanged.
+- New `ActionDecision.level_0_result` field, serialized into `to_dict()` and therefore into the audit trail. `None` when no gate is attached.
+- Test layer 16 (`tests/test_layer16_task_authority.py`, 43 tests) covering registry resolution, grant precedence, expiry, resource scoping, and the `PolicyChecker` integration.
+
 ### Fixed
 
+- **Capability-map pattern precedence.** `CapabilityRegistry` resolves competing fnmatch patterns by specificity (literal character count) rather than registration order, and fails closed on an ambiguous tie that disagrees on the capability. First-registered-wins let mapping order decide authority: `get_*` → `generic.read` registered before `get_secret_*` → `secrets.read` resolved `get_secret_value` to `generic.read`, past an explicit `secrets.*` deny.
 - **Test layer 11b D.3 timing dependency.** The test armed a session-drop from a watcher thread polling every 10 ms, so its outcome depended on whether the re-arm landed on the re-init's `initialize` (fatal) or its `notifications/initialized` (harmless) — an ordering that shifts with interpreter speed, making it pass on Python 3.10 and fail on 3.11 without the transport behaving differently. The mock gained a `kill_method` targeting mechanism and the test now drops both `tools/call` requests deterministically.
 
 ### Added

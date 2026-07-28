@@ -48,6 +48,7 @@ from tests.test_layer12_mcp_server import register as reg12
 from tests.test_layer13_fastapi import register as reg13
 from tests.test_layer14_e2e import register as reg14
 from tests.test_layer15_ibac import register as reg15
+from tests.test_layer16_task_authority import register as reg16
 
 reg01(run)
 reg02(run)
@@ -70,6 +71,7 @@ reg12(run)
 reg13(run)
 reg14(run)
 reg15(run)
+reg16(run)
 
 # ── Summary ─────────────────────────────────────────────────────────────────
 

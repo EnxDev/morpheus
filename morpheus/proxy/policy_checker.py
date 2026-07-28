@@ -30,6 +30,7 @@ from fnmatch import fnmatch
 from typing import Any
 
 from llm import get_default_provider
+from policies.task_authority import ALLOWED, TaskAuthorityGate
 
 
 # ── Risk patterns (name-based) ───────────────────────────────────────────────
@@ -434,12 +435,13 @@ def validate_output(result: dict, output_schema: dict | None) -> OutputValidatio
 
 @dataclass
 class ActionDecision:
-    """Combined result of Level 1 + Level 2 policy check."""
+    """Combined result of the Level 0 + Level 1 + Level 2 policy check."""
 
     status: str  # "approved" | "blocked" | "bypassed"
     reason: str
     tool_name: str
     risk_level: str = "unknown"
+    level_0_result: dict | None = None   # task authority; None = no gate attached
     level_1_result: L1Decision | None = None
     level_2_result: CoherenceResult | None = None
     policy_applied: str = ""
@@ -459,6 +461,7 @@ class ActionDecision:
             "policy_applied": self.policy_applied,
             "timestamp": self.timestamp,
             "controls_active": self.controls_active,
+            "level_0_result": self.level_0_result,
             "level_1_result": self.level_1_result.to_dict() if self.level_1_result else None,
             "level_2_result": self.level_2_result.to_dict() if self.level_2_result else None,
         }
@@ -468,9 +471,11 @@ class ActionDecision:
 # ── Policy Checker ───────────────────────────────────────────────────────────
 
 class PolicyChecker:
-    """Combined Level 1 + Level 2 policy checker.
+    """Combined Level 0 + Level 1 + Level 2 policy checker.
 
     check_action flow:
+      0. Run Level 0 (task authority) if a gate is attached. Anything
+         other than ALLOWED blocks here — Levels 1 and 2 never run.
       1. Run Level 1 (deterministic)
       2. If L1 = blocked or bypassed -> return immediately
       3. If L1 = approved -> return approved (Level 2 not needed)
@@ -478,6 +483,11 @@ class PolicyChecker:
            run Level 2 coherence check, apply threshold
       5. If L1 = passed_to_level_2 and coherence_check disabled:
            return bypassed (Level 2 was skipped intentionally)
+
+    Level 0 is ordered first and ignores the ``action_validation``
+    toggle. Levels 1 and 2 are heuristics an operator may disable; task
+    authority is the delegation boundary itself, and no toggle should
+    let an agent exercise authority it was never granted.
     """
 
     def __init__(
@@ -485,12 +495,22 @@ class PolicyChecker:
         known_tools: set[str] | None = None,
         custom_rules: list[PolicyRule] | None = None,
         coherence_threshold: float = DEFAULT_COHERENCE_THRESHOLD,
+        task_authority_gate: "TaskAuthorityGate | None" = None,
     ) -> None:
         self._known_tools = known_tools or set()
         self._custom_rules = custom_rules or []
         self._coherence_threshold = coherence_threshold
+        self._task_authority_gate = task_authority_gate
         # Tool metadata: name -> {description, input_schema}
         self._tool_metadata: dict[str, dict[str, Any]] = {}
+
+    def set_task_authority_gate(self, gate: "TaskAuthorityGate | None") -> None:
+        """Attach or replace the Level 0 gate."""
+        self._task_authority_gate = gate
+
+    @property
+    def task_authority_gate(self) -> "TaskAuthorityGate | None":
+        return self._task_authority_gate
 
     def set_known_tools(self, tool_names: set[str]) -> None:
         self._known_tools = tool_names
@@ -610,9 +630,53 @@ class PolicyChecker:
         session_id: str = "default",
         user_role: str | None = None,
     ) -> ActionDecision:
-        """Run Level 1, then Level 2 if needed."""
+        """Run Level 0, then Level 1, then Level 2 if needed."""
         if controls_active is None:
             controls_active = {"input_validation": True, "action_validation": True, "coherence_check": True}
+
+        # ── Level 0: task authority ──────────────────────────────────
+        # Blocks before risk classification: a tool can look safe by name
+        # (read_* → low → auto-approve) and still be undelegated.
+        # Snapshot — set_task_authority_gate may run concurrently.
+        gate = self._task_authority_gate
+        level_0_result: dict | None = None
+        if gate is not None:
+            l0 = gate.check(tool_name, arguments)
+            level_0_result = l0.to_dict()
+            if l0.verdict != ALLOWED:
+                return ActionDecision(
+                    status="blocked",
+                    reason=(
+                        f"Task authority denied '{tool_name}'"
+                        f"{f' (capability={l0.capability})' if l0.capability else ''}: "
+                        f"{l0.reason}"
+                    ),
+                    tool_name=tool_name,
+                    risk_level="unknown",
+                    level_0_result=level_0_result,
+                    level_1_result=None,
+                    level_2_result=None,
+                    policy_applied=f"level_0:task_authority:{l0.reason}",
+                    controls_active=controls_active,
+                )
+
+        decision = self._check_levels_1_2(
+            tool_name, arguments, original_intent,
+            controls_active, session_id, user_role,
+        )
+        decision.level_0_result = level_0_result
+        return decision
+
+    def _check_levels_1_2(
+        self,
+        tool_name: str,
+        arguments: dict,
+        original_intent: dict | None,
+        controls_active: dict[str, bool],
+        session_id: str,
+        user_role: str | None,
+    ) -> ActionDecision:
+        """Run Level 1, then Level 2 if needed."""
 
         # Step 1: Run Level 1
         l1 = self._check_level_1(tool_name, arguments, original_intent, controls_active, session_id, user_role)
