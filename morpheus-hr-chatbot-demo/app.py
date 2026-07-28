@@ -17,6 +17,7 @@ Then open http://localhost:9000
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
 
@@ -43,7 +44,15 @@ from fake_db import (
 )
 from hr_domain import HR_DOMAIN_CONFIG
 
-app = FastAPI(title="HR Assistant (Morpheus Demo)")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: register the HR domain config with the Morpheus backend.
+    await register_hr_domain()
+    yield
+
+
+app = FastAPI(title="HR Assistant (Morpheus Demo)", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -455,11 +464,6 @@ def _resolve_month(val: str | None) -> str | None:
 
 
 # ── API endpoints ────────────────────────────────────────────────────
-
-@app.on_event("startup")
-async def on_startup():
-    await register_hr_domain()
-
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
