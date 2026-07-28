@@ -12,6 +12,15 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MORPHEUS_DIR="$SCRIPT_DIR/../morpheus"
 
+# Use the project virtualenv's interpreter explicitly so the demo runs
+# whether or not the venv is activated, and regardless of any stale
+# console-script shebangs. Falls back to whatever 'python' is on PATH.
+VENV_PY="$MORPHEUS_DIR/.venv/bin/python"
+if [ ! -x "$VENV_PY" ]; then
+    echo "warning: $VENV_PY not found; falling back to 'python' on PATH"
+    VENV_PY="python"
+fi
+
 echo "═══════════════════════════════════════════════════════"
 echo "  Morpheus HR Assistant Demo"
 echo "═══════════════════════════════════════════════════════"
@@ -34,28 +43,28 @@ echo ""
 # 1. HR MCP Tool Server (the "company's real tools")
 echo "[1/4] HR MCP Tool Server → port 5010"
 cd "$SCRIPT_DIR"
-python hr_mcp_server.py &
+"$VENV_PY" hr_mcp_server.py &
 PID_MCP=$!
 sleep 1
 
 # 2. Morpheus Backend (Control 1 — input validation)
 echo "[2/4] Morpheus Backend → port 8000"
 cd "$MORPHEUS_DIR"
-uvicorn main:app --port 8000 &
+"$VENV_PY" -m uvicorn main:app --port 8000 &
 PID_MORPHEUS=$!
 sleep 2
 
 # 3. Morpheus HTTP Proxy (Control 2 — action validation on execution)
 echo "[3/4] Morpheus HTTP Proxy → port 5020"
 cd "$MORPHEUS_DIR"
-python proxy/http_proxy.py --real-server http://localhost:5010 --port 5020 &
+"$VENV_PY" proxy/http_proxy.py --real-server http://localhost:5010 --port 5020 &
 PID_PROXY=$!
 sleep 1
 
 # 4. HR Chatbot App (the company's frontend)
 echo "[4/4] HR Chatbot App → port 9000"
 cd "$SCRIPT_DIR"
-uvicorn app:app --port 9000 &
+"$VENV_PY" -m uvicorn app:app --port 9000 &
 PID_APP=$!
 sleep 1
 
