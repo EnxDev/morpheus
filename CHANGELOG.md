@@ -28,6 +28,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   subject to the `action_validation` toggle: Levels 1 and 2 are heuristics an
   operator may disable, delegation is the boundary itself.
 
+- **`set_validated_intent` is no longer exposed as an MCP tool by default.**
+  **Breaking change** for deployments that set the validated intent through the
+  MCP endpoint.
+
+  The validated intent is the value Level 2 checks tool arguments against.
+  Exposing a setter on the MCP endpoint — the surface the *agent* speaks to —
+  let a compromised model rewrite what it was about to be judged against,
+  neutralising Level 2. Under the "assume the agent may be compromised" threat
+  model that cannot be reachable by default.
+
+  `POST /proxy/intent` (REST) is unaffected and remains the supported path.
+  Restore the previous behavior with `--allow-mcp-intent-write` /
+  `MORPHEUS_ALLOW_MCP_INTENT_WRITE=1`, or `UpstreamMcp(allow_intent_write=True)`.
+  `get_proxy_status` and `get_proxy_audit` are read-only and still exposed under
+  `expose_admin_tools`.
+
 - **IBAC fail-open fix for non-English step names.** Steps whose names did not match
   the English action-prefix list (e.g., `borrar_registros`, `lösche_eintrag`) were
   inferred as the most permissive action `execute` and could be silently authorised

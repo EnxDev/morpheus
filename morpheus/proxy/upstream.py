@@ -142,6 +142,7 @@ class UpstreamMcp:
         control_manager: "ControlManager | None" = None,
         intent_provider: Callable[[], dict | None] | None = None,
         intent_setter: Callable[[dict], None] | None = None,
+        allow_intent_write: bool = False,
     ) -> None:
         """Build the upstream MCP endpoint around a MorpheusProxy.
 
@@ -161,6 +162,7 @@ class UpstreamMcp:
         self._stateless = stateless
         self._mount_path = mount_path
         self._control_manager = control_manager
+        self._allow_intent_write = allow_intent_write
         self._intent_provider = intent_provider
         self._intent_setter = intent_setter
 
@@ -295,26 +297,40 @@ class UpstreamMcp:
         proxy = self._proxy
         intent_setter = getattr(self, "_intent_setter", None)
 
-        @self._mcp.tool
-        def set_validated_intent(intent_json: str) -> str:
-            """Set the validated user intent for coherence checking.
+        # set_validated_intent is OFF by default.
+        #
+        # The validated intent is what Level 2 checks tool arguments
+        # against. Exposing a setter on the MCP endpoint hands that
+        # reference to the agent — a compromised model can rewrite the
+        # thing it is about to be judged against, and Level 2 then
+        # approves whatever it likes. Threat model says assume the agent
+        # may be compromised, so this cannot be reachable by default.
+        #
+        # REST POST /proxy/intent remains available for the out-of-band
+        # caller that legitimately knows the user's intent. Pass
+        # allow_intent_write=True (--allow-mcp-intent-write) to restore
+        # the old behavior for trusted single-tenant setups.
+        if self._allow_intent_write:
+            @self._mcp.tool
+            def set_validated_intent(intent_json: str) -> str:
+                """Set the validated user intent for coherence checking.
 
-            Pass the intent as a JSON object string. Mirrors the
-            ``POST /proxy/intent`` REST endpoint.
-            """
-            try:
-                parsed = json.loads(intent_json)
-            except json.JSONDecodeError as exc:
-                return f"ERROR: Invalid JSON: {exc}"
-            if intent_setter is None:
-                return (
-                    "ERROR: This UpstreamMcp instance was constructed "
-                    "without an intent setter; set_validated_intent has "
-                    "no effect."
-                )
-            intent_setter(parsed)
-            proxy.logger.log("intent_set_for_proxy", {"intent": parsed})
-            return f"OK: intent set with fields {sorted(parsed.keys())}"
+                Pass the intent as a JSON object string. Mirrors the
+                ``POST /proxy/intent`` REST endpoint.
+                """
+                try:
+                    parsed = json.loads(intent_json)
+                except json.JSONDecodeError as exc:
+                    return f"ERROR: Invalid JSON: {exc}"
+                if intent_setter is None:
+                    return (
+                        "ERROR: This UpstreamMcp instance was constructed "
+                        "without an intent setter; set_validated_intent has "
+                        "no effect."
+                    )
+                intent_setter(parsed)
+                proxy.logger.log("intent_set_for_proxy", {"intent": parsed})
+                return f"OK: intent set with fields {sorted(parsed.keys())}"
 
         @self._mcp.tool
         def get_proxy_status() -> str:

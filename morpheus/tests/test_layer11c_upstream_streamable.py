@@ -93,6 +93,7 @@ class _LiveProxyFixture:
         stateless: bool = False,
         mount_path: str = "/mcp/",
         wire_lifespan: bool = True,
+        allow_intent_write: bool = False,
     ) -> None:
         import contextlib
         import socket
@@ -113,6 +114,7 @@ class _LiveProxyFixture:
             expose_admin_tools=expose_admin_tools,
             stateless=stateless,
             mount_path=mount_path,
+            allow_intent_write=allow_intent_write,
         )
         self._mount_path = mount_path
 
@@ -243,14 +245,23 @@ def _test_C_register_proxied_tools(url):
 
 @_with_mock_server
 def _test_C_register_admin_tools(url):
-    """expose_admin_tools=True adds the three management tools."""
+    """expose_admin_tools=True adds the read-only management tools.
+
+    set_validated_intent needs allow_intent_write on top — it is a
+    write into the value Level 2 checks against, so the agent does not
+    get it by default.
+    """
     from proxy.proxy_server import MorpheusProxy
     from proxy.upstream import UpstreamMcp
 
     proxy = MorpheusProxy(url)
     upstream = UpstreamMcp(proxy, expose_admin_tools=True)
     names = _list_fastmcp_tool_names(upstream)
-    assert {"set_validated_intent", "get_proxy_status", "get_proxy_audit"} <= names
+    assert {"get_proxy_status", "get_proxy_audit"} <= names
+    assert "set_validated_intent" not in names, names
+
+    opted_in = UpstreamMcp(proxy, expose_admin_tools=True, allow_intent_write=True)
+    assert "set_validated_intent" in _list_fastmcp_tool_names(opted_in)
 
 
 @_with_mock_server
@@ -439,10 +450,27 @@ def _test_E2_stateless_no_session_id(fixture):
 
 @_with_live_proxy(expose_admin_tools=True)
 def _test_F1_admin_tools_default_present(fixture):
-    """Default: tools/list over MCP includes the three admin tools."""
+    """Default: tools/list exposes the read-only admin tools only.
+
+    set_validated_intent is excluded by default even with
+    expose_admin_tools=True. It rewrites the intent Level 2 judges tool
+    arguments against, so handing it to the agent lets a compromised
+    model neutralise Level 2. Restoring it takes an explicit
+    allow_intent_write=True (--allow-mcp-intent-write) — see F.4.
+    """
     seen = _client_list_tools(fixture.mcp_url())
-    for admin in ("set_validated_intent", "get_proxy_status", "get_proxy_audit"):
+    for admin in ("get_proxy_status", "get_proxy_audit"):
         assert admin in seen, f"expected {admin} in {seen}"
+    assert "set_validated_intent" not in seen, (
+        f"set_validated_intent must not be agent-reachable by default: {seen}"
+    )
+
+
+@_with_live_proxy(expose_admin_tools=True, allow_intent_write=True)
+def _test_F4_intent_write_opt_in(fixture):
+    """allow_intent_write=True restores set_validated_intent."""
+    seen = _client_list_tools(fixture.mcp_url())
+    assert "set_validated_intent" in seen, seen
 
 
 @_with_live_proxy(expose_admin_tools=False)
@@ -819,7 +847,8 @@ def register(run_fn=run):
     run_fn("B.5", "REST _check_auth remains the gate on /proxy/* endpoints", _test_B5_rest_auth_unchanged)
     run_fn("E.1", "stateful default: same Mcp-Session-Id across consecutive calls", _test_E1_stateful_session_id_present)
     run_fn("E.2", "stateless: no Mcp-Session-Id issued", _test_E2_stateless_no_session_id)
-    run_fn("F.1", "admin tools exposed by default in tools/list", _test_F1_admin_tools_default_present)
+    run_fn("F.1", "read-only admin tools exposed; intent-write is NOT", _test_F1_admin_tools_default_present)
+    run_fn("F.4", "allow_intent_write=True opts set_validated_intent back in", _test_F4_intent_write_opt_in)
     run_fn("F.2", "expose_admin_tools=False suppresses admin tools in tools/list", _test_F2_admin_tools_suppressed)
     run_fn("F.3", "admin-tools toggle is local to MCP endpoint (REST routes unchanged)", _test_F3_admin_toggle_is_local_to_mcp_endpoint)
     run_fn("C.1", "low-risk MCP call routes through MorpheusProxy.call_tool", _test_C1_low_risk_call_routes_through_proxy)
