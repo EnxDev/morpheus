@@ -37,6 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 
+### Fixed
+
+- **Test layer 11b D.3 timing dependency.** The test armed a session-drop from a watcher thread polling every 10 ms, so its outcome depended on whether the re-arm landed on the re-init's `initialize` (fatal) or its `notifications/initialized` (harmless) — an ordering that shifts with interpreter speed, making it pass on Python 3.10 and fail on 3.11 without the transport behaving differently. The mock gained a `kill_method` targeting mechanism and the test now drops both `tools/call` requests deterministically.
+
 ### Added
 
 - `DownstreamTransport` abstraction in `morpheus/proxy/transport.py` with `PlainJsonRpcTransport` and `StreamableHttpTransport` implementations.

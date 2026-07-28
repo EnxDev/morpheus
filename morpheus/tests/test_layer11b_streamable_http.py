@@ -375,18 +375,32 @@ class _SessionMockHandler(BaseHTTPRequestHandler):
         session_header = self.headers.get("mcp-session-id")
         state.last_seen_session_id = session_header
 
+        method = body.get("method", "")
+        req_id = body.get("id")
+
         # One-shot session-drop: return 404 and clear the toggle.
-        if state.kill_next:
+        #
+        # kill_method is the targeted variant: drop the next N POSTs of
+        # one specific method. kill_next drops whatever POST arrives
+        # next, which makes a test's outcome depend on where the
+        # re-init's own traffic (initialize, notifications/initialized)
+        # happens to fall — and that ordering shifts with interpreter
+        # speed. Prefer kill_method whenever the test cares about *which*
+        # request fails. See D.3.
+        drop = state.kill_next
+        if drop:
             state.kill_next = False
+        elif state.kill_method and method == state.kill_method and state.kill_method_remaining > 0:
+            state.kill_method_remaining -= 1
+            drop = True
+
+        if drop:
             state.kill_count += 1
             self.send_response(404)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error":"session terminated"}')
             return
-
-        method = body.get("method", "")
-        req_id = body.get("id")
 
         # Notifications (no id) — return 202 Accepted with no body.
         if method == "notifications/initialized":
@@ -480,6 +494,9 @@ class _StreamableSessionMock:
     - session_ids_handed_out: every id issued by ``initialize``
     - list_tools_calls / call_tool_calls / delete_calls: counters
     - kill_next: when True, the next POST returns 404 (one-shot)
+    - kill_method / kill_method_remaining: drop the next N POSTs of one
+      specific JSON-RPC method — deterministic regardless of how the
+      re-init's own traffic interleaves
     - kill_count: total number of 404 drops served
     """
 
@@ -501,6 +518,8 @@ class _StreamableSessionMock:
         self.call_tool_calls = 0
         self.delete_calls = 0
         self.kill_next = False
+        self.kill_method: str | None = None
+        self.kill_method_remaining = 0
         self.kill_count = 0
 
         self._server.state = self  # type: ignore[attr-defined]
@@ -689,45 +708,26 @@ def _test_D2_session_loss_triggers_reinit(mock):
 def _test_D3_second_loss_surfaces_error(mock):
     """Two consecutive session losses → error bubbles to the caller.
 
-    Flow: arm the mock to drop the next call. The transport's one-shot
-    re-init fires, attempts the retry, and the mock drops that too
-    (the retry is the "next" request at that point if we re-arm). The
-    transport MUST surface the error rather than retry again.
+    Drop both tools/call requests: the original and the one the one-shot
+    re-init retries. The transport must surface the error rather than
+    re-init a second time.
 
-    Implementation detail: kill_next is one-shot, so after the first
-    failure we re-arm it right before the retry's initialize would
-    succeed. We do that via a mock-side latch that re-arms on the first
-    *successful* initialize (i.e. the re-init issued by the transport).
+    Targets tools/call specifically. An earlier version armed kill_next
+    from a watcher thread, which made the outcome depend on whether the
+    re-arm landed on the re-init's ``initialize`` (fatal) or its
+    ``notifications/initialized`` (harmless) — an ordering that shifts
+    with interpreter speed, so the test passed on 3.10 and failed on
+    3.11 without the transport behaving differently.
     """
     from proxy.proxy_server import MorpheusProxy
     from proxy.transport import StreamableHttpTransport
-
-    # Trickier: we need the second call (during retry) to also fail.
-    # Easiest path: kill both the initial tools/call AND the tools/call
-    # that follows the re-init.
-    #
-    # We implement this by arming kill_next, then in a side thread
-    # re-arming it once the first kill is consumed. A tight spin with a
-    # short deadline is fine — all mock traffic is loopback.
-    import time as _t
-    import threading as _th
-
-    def _rearm_watcher():
-        # Wait for the first kill to be consumed, then re-arm once more.
-        deadline = _t.time() + 5.0
-        while _t.time() < deadline:
-            if mock.kill_count >= 1:
-                mock.kill_next = True
-                return
-            _t.sleep(0.01)
 
     transport = StreamableHttpTransport(mock.url())
     try:
         proxy = MorpheusProxy(real_server_or_transport=transport)
 
-        mock.kill_next = True
-        watcher = _th.Thread(target=_rearm_watcher, daemon=True)
-        watcher.start()
+        mock.kill_method = "tools/call"
+        mock.kill_method_remaining = 2  # original + the single retry
 
         r = proxy.call_tool(
             "noop",
@@ -738,15 +738,13 @@ def _test_D3_second_loss_surfaces_error(mock):
                 "coherence_check": False,
             },
         )
-        watcher.join(timeout=2.0)
 
         # Proxy surfaces transport errors as status="error" (see
         # MorpheusProxy.call_tool's except-Exception branch).
         assert r["status"] == "error", r
-        # At least 2 drops consumed — the second was the retry that
-        # the transport MUST NOT have retried again.
-        assert mock.kill_count >= 2, (
-            f"expected >=2 kills (initial + retry), got {mock.kill_count}"
+        # Exactly 2 — a third would mean the one-shot budget was exceeded.
+        assert mock.kill_count == 2, (
+            f"expected exactly 2 kills (original + one retry), got {mock.kill_count}"
         )
     finally:
         transport.close()
