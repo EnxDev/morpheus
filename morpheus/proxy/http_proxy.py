@@ -44,6 +44,11 @@ import uvicorn
 
 from audit.logger import AuditLogger
 from controls import ControlManager
+from policies.task_authority import (
+    CapabilityRegistry,
+    TaskAuthority,
+    TaskAuthorityGate,
+)
 from proxy.proxy_server import MorpheusProxy
 from proxy.policy_checker import PolicyChecker
 from proxy.transport import (
@@ -69,6 +74,7 @@ _proxy: MorpheusProxy | None = None
 _control_manager: ControlManager | None = None
 _validated_intent: dict | None = None
 _upstream_mcp: UpstreamMcp | None = None
+_task_authority_gate: TaskAuthorityGate | None = None
 
 
 def _get_validated_intent() -> dict | None:
@@ -92,6 +98,17 @@ class ToolCallRequest(BaseModel):
 
 class IntentSetRequest(BaseModel):
     intent: dict
+
+class TaskAuthorityRequest(BaseModel):
+    """A task-authority grant. Mirrors ``TaskAuthority.from_dict``."""
+
+    task: str
+    principal: str = "system"
+    allowed: list[str] = Field(default_factory=list)
+    requires_confirmation: list[str] = Field(default_factory=list)
+    denied: list[str] = Field(default_factory=list)
+    resources: list[str] = Field(default_factory=list)
+    ttl_seconds: float | None = None
 
 class ToolCallResponse(BaseModel):
     status: str  # approved, blocked, bypassed, error
@@ -130,12 +147,18 @@ def _check_auth(request: Request) -> None:
 async def proxy_call(req: ToolCallRequest, request: Request):
     """Call a tool through the Morpheus proxy.
 
-    The proxy checks:
+    The proxy checks, in order:
+    0. Task authority (L0 — deterministic) if a TaskAuthorityGate is
+       attached to the PolicyChecker. Absent a gate, L0 does not run.
     1. Risk classification (L1 — deterministic)
     2. Coherence with validated intent (L2 — optional LLM)
-    3. IBAC authorization tuples (if configured)
 
     Then forwards to the real MCP server or blocks.
+
+    NOTE: IBAC authorization tuples are NOT evaluated on this path.
+    They run in the Control 1 pipeline (`main.py` /api/decide) against
+    execution-plan steps. The delegated-authority check at this hop is
+    Level 0 above.
     """
     _check_auth(request)
 
@@ -218,6 +241,62 @@ async def proxy_set_intent(req: IntentSetRequest, request: Request):
     return {"status": "ok", "fields": list(req.intent.keys())}
 
 
+# ── Task authority (Control 2 Level 0) ───────────────────────────────────────
+#
+# DELIBERATELY REST-ONLY. These endpoints are never registered as MCP
+# tools, because the MCP endpoint is the surface the *agent* speaks to.
+# An agent able to call `grant_task_authority` could widen its own
+# authority the moment it was compromised, which is the whole failure
+# this layer exists to prevent. The grant must arrive out-of-band, from
+# whatever component actually knows what the user delegated.
+#
+# See upstream.py's _register_admin_tools for the MCP-side tools and the
+# reasoning about which of those are safe to expose.
+
+@app.post("/proxy/task-authority")
+async def proxy_set_task_authority(req: TaskAuthorityRequest, request: Request):
+    """Grant task authority for the current task. Replaces any prior grant."""
+    _check_auth(request)
+    if _task_authority_gate is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "No capability map configured — Level 0 is not active. "
+                "Start the proxy with --capability-map to enable "
+                "task-authority enforcement."
+            ),
+        )
+    authority = TaskAuthority.from_dict(req.model_dump())
+    _task_authority_gate.set_authority(authority)
+    _proxy.logger.log("task_authority_granted", authority.to_dict())
+    return {"status": "ok", "authority": authority.to_dict()}
+
+
+@app.delete("/proxy/task-authority")
+async def proxy_revoke_task_authority(request: Request):
+    """Revoke the active grant. The gate closes — every call now denies."""
+    _check_auth(request)
+    if _task_authority_gate is None:
+        raise HTTPException(status_code=409, detail="Level 0 is not active")
+    _task_authority_gate.set_authority(None)
+    _proxy.logger.log("task_authority_revoked", {})
+    return {"status": "ok", "authority": None}
+
+
+@app.get("/proxy/task-authority")
+async def proxy_get_task_authority(request: Request):
+    """Inspect the active grant, or null if none/Level 0 inactive."""
+    _check_auth(request)
+    if _task_authority_gate is None:
+        return {"level_0_active": False, "authority": None}
+    authority = _task_authority_gate.authority
+    return {
+        "level_0_active": True,
+        "capabilities": _task_authority_gate.registry.capabilities,
+        "authority": authority.to_dict() if authority else None,
+    }
+
+
 @app.get("/proxy/audit")
 async def proxy_audit(request: Request, last_n: int = 50):
     """Get proxy audit log."""
@@ -249,6 +328,25 @@ def _build_transport(real_server_url: str, transport_name: str) -> DownstreamTra
     return PlainJsonRpcTransport(real_server_url)
 
 
+def load_capability_map(path: str) -> CapabilityRegistry:
+    """Load the tool→capability map that Level 0 resolves against.
+
+    Accepts either a bare JSON list of entries or an object with a
+    ``capabilities`` key. Malformed entries raise — see
+    ``CapabilityRegistry.from_config`` for why this fails loudly at
+    startup rather than degrading into deny-everything at runtime.
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    entries = data.get("capabilities", []) if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"{path}: expected a JSON list of capability entries, or an "
+            f"object with a 'capabilities' list"
+        )
+    return CapabilityRegistry.from_config(entries)
+
+
 def init_proxy(
     real_server_url: str,
     transport_name: str = TRANSPORT_PLAIN_JSONRPC,
@@ -256,6 +354,8 @@ def init_proxy(
     mcp_path: str = "/mcp/",
     mcp_stateless: bool = False,
     expose_admin_mcp_tools: bool = True,
+    capability_map_path: str = "",
+    allow_mcp_intent_write: bool = False,
 ) -> None:
     """Initialize the proxy connection to the real MCP server.
 
@@ -266,7 +366,7 @@ def init_proxy(
     threading is mandatory — without it the first MCP request fails
     with "Task group is not initialized".
     """
-    global _proxy, _control_manager, _upstream_mcp
+    global _proxy, _control_manager, _upstream_mcp, _task_authority_gate
 
     logger = AuditLogger()
     _control_manager = ControlManager(logger=logger)
@@ -277,9 +377,24 @@ def init_proxy(
         "server_url": real_server_url,
     })
 
+    # ── Control 2 Level 0 ────────────────────────────────────────────
+    # Only active when the operator supplies a capability map. Without
+    # one there is no way to name what a tool does, so there is nothing
+    # a grant could refer to — the gate stays absent and behavior is
+    # unchanged. With one, the gate starts holding no authority, which
+    # means it denies until POST /proxy/task-authority grants something.
+    _task_authority_gate = None
+    if capability_map_path:
+        registry = load_capability_map(capability_map_path)
+        _task_authority_gate = TaskAuthorityGate(registry)
+        logger.log("task_authority_enabled", {
+            "capability_map": capability_map_path,
+            "capabilities": registry.capabilities,
+        })
+
     _proxy = MorpheusProxy(
         real_server_or_transport=transport,
-        policy_checker=PolicyChecker(),
+        policy_checker=PolicyChecker(task_authority_gate=_task_authority_gate),
         logger=logger,
     )
 
@@ -296,6 +411,7 @@ def init_proxy(
         control_manager=_control_manager,
         intent_provider=_get_validated_intent,
         intent_setter=_set_validated_intent,
+        allow_intent_write=allow_mcp_intent_write,
     )
 
     # ── Lifespan wiring (THE FOOTGUN — see design doc §8) ────────────
@@ -367,6 +483,26 @@ def main():
             "get_proxy_status, get_proxy_audit). Default: exposed."
         ),
     )
+    parser.add_argument(
+        "--capability-map",
+        default=os.environ.get("MORPHEUS_CAPABILITY_MAP", ""),
+        help=(
+            "Path to a JSON tool→capability map. Supplying one activates "
+            "Control 2 Level 0 (task authority). The gate starts closed: "
+            "every call is denied until a grant arrives via "
+            "POST /proxy/task-authority. Omit to run without Level 0."
+        ),
+    )
+    parser.add_argument(
+        "--allow-mcp-intent-write",
+        action="store_true",
+        default=_truthy(os.environ.get("MORPHEUS_ALLOW_MCP_INTENT_WRITE", "")),
+        help=(
+            "Expose set_validated_intent as an MCP tool. OFF by default: "
+            "it lets the agent rewrite the intent that Level 2 checks it "
+            "against. REST POST /proxy/intent is unaffected."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -376,10 +512,13 @@ def main():
             mcp_path=args.mcp_path,
             mcp_stateless=args.mcp_stateless,
             expose_admin_mcp_tools=not args.no_admin_mcp_tools,
+            capability_map_path=args.capability_map,
+            allow_mcp_intent_write=args.allow_mcp_intent_write,
         )
-    except ValueError as exc:
-        # Unknown transport value coming via the env var (argparse's
-        # choices= already guards the CLI path).
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        # Unknown transport via env var (argparse's choices= guards the
+        # CLI path), or an unreadable/malformed capability map. Both are
+        # startup-fatal on purpose — see load_capability_map.
         print(f"Configuration error: {exc}", file=sys.stderr)
         sys.exit(2)
 
@@ -389,6 +528,19 @@ def main():
     print(f"  Proxy port:  http://localhost:{args.port}", file=sys.stderr)
     print(f"  MCP path:    {args.mcp_path} ({'stateless' if args.mcp_stateless else 'stateful'})", file=sys.stderr)
     print(f"  Admin tools: {'suppressed' if args.no_admin_mcp_tools else 'exposed'}", file=sys.stderr)
+    if _task_authority_gate is not None:
+        print(
+            f"  Level 0:     ACTIVE ({args.capability_map}) — "
+            f"CLOSED until POST /proxy/task-authority",
+            file=sys.stderr,
+        )
+    else:
+        print("  Level 0:     inactive (no --capability-map)", file=sys.stderr)
+    print(
+        f"  MCP intent write: "
+        f"{'ENABLED (agent can set intent)' if args.allow_mcp_intent_write else 'disabled'}",
+        file=sys.stderr,
+    )
     print(f"  Discovered:  {_proxy.tool_count} tools", file=sys.stderr)
     print(f"  Auth:        {'API key required' if PROXY_API_KEY else 'OPEN (set MORPHEUS_PROXY_KEY)'}", file=sys.stderr)
 

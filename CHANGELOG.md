@@ -79,6 +79,11 @@ Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 - New `PolicyChecker(task_authority_gate=...)` constructor parameter, plus `set_task_authority_gate()` and a `task_authority_gate` property. Defaults to `None`, in which case Level 0 does not exist and behavior is unchanged.
 - New `ActionDecision.level_0_result` field, serialized into `to_dict()` and therefore into the audit trail. `None` when no gate is attached.
 - Test layer 16 (`tests/test_layer16_task_authority.py`, 43 tests) covering registry resolution, grant precedence, expiry, resource scoping, and the `PolicyChecker` integration.
+- Three REST endpoints on the HTTP proxy: `POST` / `DELETE` / `GET /proxy/task-authority`. Deliberately REST-only — never MCP tools, since the MCP endpoint is the surface the agent speaks to.
+- `--capability-map` flag (`MORPHEUS_CAPABILITY_MAP`). Supplying a map activates Level 0; the gate starts closed and denies until a grant arrives.
+- New audit events: `task_authority_enabled`, `task_authority_granted`, `task_authority_revoked`.
+- Example capability map at `docs/examples/capability-map.example.json`.
+- Test layer 17 (`tests/test_layer17_delegated_authority_e2e.py`, 16 tests) — the compromised-agent demo: Control 1 assumed dead, unauthorized tool attempted, nothing reaches the downstream. Includes the counterfactual (same call executes without Level 0) and a guard that fails the build if a task-authority tool is ever exposed over MCP.
 
 ### Fixed
 
