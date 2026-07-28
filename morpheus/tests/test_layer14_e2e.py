@@ -575,9 +575,12 @@ def _test_14_4a_session_anomaly_hard_blocks_decide():
     Asserts:
       - Response carries action_validation.status="blocked".
       - Reason references the anomaly (the first one's description).
-      - anomalies field carries structured per-anomaly data (not just
-        a single string), mirroring Plan Review's blocked_steps
-        and IBAC's blocked-step responses for downstream tooling.
+      - anomalies field carries structured per-anomaly data (field,
+        type, description) — not just a summary string — so downstream
+        tooling can act on specifics. (This block path is richer than
+        the plan-review and IBAC blocks, which keep only
+        status/reason/risk_level here and put structured detail in
+        plan_review.)
       - No decision_made event in the audit log (the decision engine
         was never reached — the early return short-circuited before it).
       - No plan_reviewed, no ibac_tuples_generated, no
@@ -623,8 +626,8 @@ def _test_14_4a_session_anomaly_hard_blocks_decide():
             f"{av.get('reason')!r}"
         )
         assert av.get("anomalies") and isinstance(av["anomalies"], list), (
-            f"14.4a: anomalies should be a non-empty list mirroring "
-            f"Plan Review's blocked_steps shape. Got: "
+            f"14.4a: anomalies should be a non-empty list of structured "
+            f"per-anomaly dicts. Got: "
             f"{av.get('anomalies')!r}"
         )
         first = av["anomalies"][0]
@@ -691,14 +694,14 @@ def _test_14_4b_no_anomaly_proceeds_to_decision_engine():
         # No hard block: the cumulative-check gate did NOT short-
         # circuit. Two pieces of evidence that prove flow proceeded:
         #
-        #   1. response.audit_log is plan_logger.get_log() (the
-        #      per-execution slice from execute_plan), so its presence
-        #      with execution_* events proves execute_plan was called
-        #      — which proves the decision engine returned an action
-        #      and the entire pre-execution chain (decision_made,
-        #      plan_reviewed, ibac, etc.) ran on the parent logger.
-        #      No execute_plan call would happen if the cumulative
-        #      check had short-circuited.
+        #   1. Some post-gate event is present in the audit log — the
+        #      response's audit_log is plan_logger.get_log() on the
+        #      execute path, or logger.last(5) if flow was stopped later
+        #      at plan review / IBAC. Either way a post-gate event
+        #      (decision_made / plan_reviewed / ibac_* / execution_*)
+        #      only exists if control passed the coherence gate. We do
+        #      not require execution specifically, so the control does
+        #      not couple to whether IBAC/plan-review admit this intent.
         #
         #   2. action_validation, if non-null, must NOT carry the
         #      session-coherence block reason — its content reflects
@@ -709,12 +712,14 @@ def _test_14_4b_no_anomaly_proceeds_to_decision_engine():
             f"14.4b: session_coherence_failed fired despite empty "
             f"anomaly list. Events: {events}"
         )
-        # execute_plan ran → cumulative gate did not short-circuit
-        assert "execution_started" in events or "plan_resolution_started" in events, (
-            f"14.4b: execute_plan was never called. The cumulative-"
-            f"check gate may have short-circuited even without an "
-            f"anomaly, or some other early-return ran upstream of "
-            f"execute_plan. Events: {events}"
+        post_gate_events = {
+            "decision_made", "plan_reviewed", "ibac_tuples_generated",
+            "ibac_step_blocked", "plan_resolution_started", "execution_started",
+        }
+        assert post_gate_events & set(events), (
+            f"14.4b: no post-gate event present — the cumulative-check "
+            f"gate may have short-circuited even without an anomaly, or "
+            f"some other early-return ran upstream. Events: {events}"
         )
         # action_validation, if any, must not be the session-coherence block
         if response.action_validation is not None:
@@ -724,6 +729,137 @@ def _test_14_4b_no_anomaly_proceeds_to_decision_engine():
                 f"coherence despite empty anomaly list. Reason: {reason!r}"
             )
     finally:
+        restore()
+
+
+def _test_14_4c_control_off_skips_coherence_gate():
+    """coherence_check control OFF → the cumulative gate does not fire.
+
+    Regression for the control-gating fix (review finding: the hard
+    block ignored control_manager). With coherence_check disabled, even
+    a seeded anomaly must NOT hard-block — the request proceeds past the
+    gate, giving operators a kill switch consistent with every other
+    gate in the pipeline. Control state and the guard are restored in
+    finally.
+    """
+    from main import api_decide, DecideRequest, control_manager
+    from parser.session_guard import SessionAnomaly
+
+    session_id = "test-14.4c-session"
+    anomaly = SessionAnomaly(
+        field="measure",
+        anomaly_type="drastic_change",
+        description="measure changed from 'revenue' to 'salaries' across iterations",
+    )
+    restore_guard = _seed_session_guard_with_anomalies(session_id, [anomaly])
+    saved = control_manager.get_controls().to_dict()
+    control_manager.set_controls(
+        coherence_check=False,
+        reason="14.4c: verify session-coherence gate honors the control",
+    )
+    try:
+        req = DecideRequest(
+            intent=_benign_intent(),
+            session_id=session_id,
+            original_query="show me revenue Q3",
+        )
+        response = asyncio.run(api_decide(req))
+
+        events = [e.get("event_type") for e in (response.audit_log or [])]
+        assert "session_coherence_failed" not in events, (
+            f"14.4c: gate fired despite coherence_check=False. Events: {events}"
+        )
+        if response.action_validation is not None:
+            reason = response.action_validation.get("reason", "")
+            assert "session coherence anomaly" not in reason.lower(), (
+                f"14.4c: coherence block fired with the control off. "
+                f"Reason: {reason!r}"
+            )
+        post_gate_events = {
+            "decision_made", "plan_reviewed", "ibac_tuples_generated",
+            "ibac_step_blocked", "plan_resolution_started", "execution_started",
+        }
+        assert post_gate_events & set(events), (
+            f"14.4c: no post-gate event — control-off did not let flow "
+            f"pass the coherence gate. Events: {events}"
+        )
+    finally:
+        control_manager.set_controls(
+            coherence_check=saved["coherence_check"],
+            reason="14.4c teardown",
+        )
+        restore_guard()
+
+
+def _test_14_4d_missing_original_query_logs_skip_not_bypass():
+    """Guard with history + no original_query → skip is audited, not silent.
+
+    Regression for the bypass-by-omission fix (review finding: a caller
+    could skip the hard gate by omitting original_query, with no trace).
+    When a guard exists for the session but original_query is absent the
+    check cannot run; it must emit a session_coherence_skipped event on
+    the parent logger (so the omission is visible) and must NOT hard-
+    block. The seeded anomaly is a trap: it must never be consulted,
+    because the missing-input branch returns before
+    check_session_coherence is called.
+    """
+    import main as _main
+    from main import api_decide, DecideRequest, control_manager
+    from parser.session_guard import SessionAnomaly
+
+    session_id = "test-14.4d-session"
+    trap = SessionAnomaly(
+        field="measure",
+        anomaly_type="drastic_change",
+        description="trap anomaly — must never be checked when original_query is absent",
+    )
+    restore = _seed_session_guard_with_anomalies(session_id, [trap])
+    # The skip branch lives inside the control-gated block, so the
+    # control must be ON for this test to exercise it — pin it
+    # explicitly rather than relying on test ordering / defaults.
+    saved = control_manager.get_controls().to_dict()
+    control_manager.set_controls(
+        coherence_check=True,
+        reason="14.4d: exercise the skip branch inside the gate",
+    )
+    try:
+        req = DecideRequest(
+            intent=_benign_intent(),
+            session_id=session_id,
+            original_query=None,  # omitted → check cannot run
+        )
+        response = asyncio.run(api_decide(req))
+
+        # The omission is recorded on the parent logger (not silent).
+        # Scan by session_id rather than request_id (server-generated,
+        # not visible here); the id is unique to this test.
+        skipped = [
+            e for e in _main.logger.get_events()
+            if e.event_type == "session_coherence_skipped"
+            and e.payload.get("session_id") == session_id
+        ]
+        assert skipped, (
+            "14.4d: session_coherence_skipped not recorded — the missing "
+            "original_query was silently skipped (bypass)."
+        )
+
+        # And it did NOT hard-block: no coherence-block response.
+        events = [e.get("event_type") for e in (response.audit_log or [])]
+        assert "session_coherence_failed" not in events, (
+            f"14.4d: gate hard-blocked despite no original_query to check. "
+            f"Events: {events}"
+        )
+        if response.action_validation is not None:
+            reason = response.action_validation.get("reason", "")
+            assert "session coherence anomaly" not in reason.lower(), (
+                f"14.4d: coherence block fired with no original_query. "
+                f"Reason: {reason!r}"
+            )
+    finally:
+        control_manager.set_controls(
+            coherence_check=saved["coherence_check"],
+            reason="14.4d teardown",
+        )
         restore()
 
 
@@ -760,4 +896,14 @@ def register(run_fn=run):
         "14.4b",
         "Negative control: no anomaly → flow proceeds normally, decision engine reached",
         _test_14_4b_no_anomaly_proceeds_to_decision_engine,
+    )
+    run_fn(
+        "14.4c",
+        "Control gate: coherence_check=False → session-coherence gate does not fire (operator kill switch)",
+        _test_14_4c_control_off_skips_coherence_gate,
+    )
+    run_fn(
+        "14.4d",
+        "Bypass guard: missing original_query with seeded guard → skip is audited, no silent bypass",
+        _test_14_4d_missing_original_query_logs_skip_not_bypass,
     )

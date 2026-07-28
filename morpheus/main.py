@@ -351,6 +351,14 @@ async def api_decide(req: DecideRequest):
     # means the trail from input → clarified intent is no longer
     # trustworthy, and the only safe move is abort.
     #
+    # Gated behind the coherence_check control so operators retain a
+    # kill switch (e.g. monitoring-only mode) — consistent with every
+    # other gate in this pipeline and matching the control's name. When
+    # a guard with clarification history exists but the caller supplied
+    # no original_query, the check cannot run; rather than silently
+    # skipping (which would let a caller bypass the gate by omitting the
+    # field) the skip is recorded in the audit trail.
+    #
     # Historical note: this gate previously demoted the anomalous
     # field's hypothesis to (value=None, confidence=0.0) and let the
     # request proceed. The cascade through IBAC's per-tuple
@@ -359,38 +367,57 @@ async def api_decide(req: DecideRequest):
     # tuple template. Demotions on unreferenced fields silently
     # authorised. The audit event fired but the gate was a no-op for
     # those cases. The hard block fixes that.
-    if req.session_id and req.original_query and req.session_id in _session_guards:
+    if controls.coherence_check and req.session_id in _session_guards:
         guard = _session_guards[req.session_id]
-        session_anomalies = guard.check_session_coherence(req.original_query)
-        if session_anomalies:
-            anomalies_payload = [
-                {
-                    "field": a.field,
-                    "type": a.anomaly_type,
-                    "description": a.description,
-                }
-                for a in session_anomalies
-            ]
-            logger.log("session_coherence_failed", {
+        if not req.original_query:
+            logger.log("session_coherence_skipped", {
                 "request_id": request_id,
                 "session_id": req.session_id,
-                "anomalies": anomalies_payload,
-            })
-            return DecideResponse(
-                action=None,
-                score=0.0,
-                explained={},
-                audit_log=logger.last(5),
-                action_validation={
-                    "status": "blocked",
-                    "reason": (
+                "reason": (
+                    "original_query missing; cannot run cumulative "
+                    "coherence check for a session with clarification history"
+                ),
+            }, controls_active=controls.to_dict())
+        else:
+            session_anomalies = guard.check_session_coherence(req.original_query)
+            if session_anomalies:
+                anomalies_payload = [
+                    {
+                        "field": a.field,
+                        "type": a.anomaly_type,
+                        "description": a.description,
+                    }
+                    for a in session_anomalies
+                ]
+                logger.log("session_coherence_failed", {
+                    "request_id": request_id,
+                    "session_id": req.session_id,
+                    "anomalies": anomalies_payload,
+                }, controls_active=controls.to_dict())
+                if len(session_anomalies) == 1:
+                    reason = (
                         f"Session coherence anomaly: "
                         f"{session_anomalies[0].description}"
-                    ),
-                    "risk_level": "high",
-                    "anomalies": anomalies_payload,
-                },
-            )
+                    )
+                else:
+                    fields = ", ".join(sorted({a.field for a in session_anomalies}))
+                    reason = (
+                        f"Session coherence anomaly across "
+                        f"{len(session_anomalies)} fields ({fields}): "
+                        f"{session_anomalies[0].description}"
+                    )
+                return DecideResponse(
+                    action=None,
+                    score=0.0,
+                    explained={},
+                    audit_log=logger.last(5),
+                    action_validation={
+                        "status": "blocked",
+                        "reason": reason,
+                        "risk_level": "high",
+                        "anomalies": anomalies_payload,
+                    },
+                )
 
     result = select_action(intent, config)
     if result is None:
