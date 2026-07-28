@@ -10,7 +10,7 @@ cd morpheus
 python -m venv .venv
 source .venv/bin/activate
 pip install -r morpheus/requirements.txt
-pip install fastmcp
+pip install -r morpheus/requirements-dev.txt   # needed to run the test suite
 
 # Environment
 cp morpheus/.env.example morpheus/.env
@@ -36,7 +36,7 @@ npm run dev
 ```bash
 cd morpheus
 
-# Full test suite (219 tests across 15 layers)
+# Full test suite (313 tests across 17 layers)
 python tests/run_all_tests.py
 
 # E2E mock tests only (no LLM needed)

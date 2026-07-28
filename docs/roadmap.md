@@ -411,7 +411,7 @@ The streamable-HTTP downstream work (`feat/streamable-http-downstream`,
 shipped Apr 2026) established a five-phase methodology that has since
 been applied to the streamable-HTTP upstream feature, the IBAC
 fail-open fix, and this documentation refresh. As of the latest merge
-the test suite stands at 219 tests across 15 layers. The phases:
+the test suite stands at 313 tests across 17 layers. The phases:
 
 1. **Phase 0 — Reconnaissance**: read the code, produce a report, no
    changes

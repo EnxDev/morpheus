@@ -2,30 +2,68 @@
 
 ## System Identity
 
-Morpheus is a deterministic intent control layer that sits between user input and AI execution.
+Morpheus is a runtime authorization layer for AI agents whose goal is
+**task-scoped least privilege** across MCP tool calls.
+
+> **Implementation status.** Control 2 Level 0 delivers this on the
+> **HTTP proxy** (`proxy/http_proxy.py`), and is **opt-in**: start with
+> `--capability-map` to activate it, then grant authority via
+> `POST /proxy/task-authority`. Without a capability map there is no
+> Level 0 and behavior is unchanged from before the layer landed.
+>
+> Not yet wired: `proxy/mcp_bridge.py` (stdio) and `mcp_server.py` both
+> still construct a bare `PolicyChecker()`, so the stdio surfaces
+> enforce Levels 1 and 2 only. Authority is also process-global rather
+> than per-session — see `_validated_intent` in `http_proxy.py` for the
+> same limitation on the intent side (test 11c G.2 documents it).
 
 **Problem being solved:**
-LLM agents accept raw user input and pass it directly to tools,
-silently inventing missing parameters and executing actions without validation.
+Users delegate tasks, not their entire authority. An agent acting on
+"review PR #123" typically inherits every permission its user holds —
+including `secrets.read` and `deploy.*`. If indirect prompt injection,
+MCP tool poisoning, hallucination, or a framework bug causes the model
+to call one of those, the application backend will legitimately
+authorize it, because the user really does hold that permission.
 
 **What Morpheus adds:**
-A domain-agnostic control layer that validates at two independent points:
 
-- **Control 1** — what the user is asking, before it reaches the model
-- **Control 2** — what the model is about to do, before it reaches the tools
+> Executable authority = user/application authority ∩ task-delegated authority
 
-Both controls can be enabled or disabled independently. Everything is always logged.
+**Threat model:** assume the agent may be compromised. Morpheus does not
+try to determine *why* a dangerous call was attempted. With a task
+authority attached, a capability that was not delegated for the current
+task is blocked regardless of the reason it was requested.
+
+**Product boundary — Morpheus never replaces application authorization.**
+RBAC/ABAC/OAuth remain the final authority on what the *user* may do.
+Morpheus constrains what the *agent* may do for the current task, and
+runs before the application's own checks, never instead of them.
+
+```
+Application security:  "What CAN the user do?"
+Morpheus:              "What MAY the agent do for THIS task?"
+```
+
+The enforcement boundary is Control 2. Control 1 (intent parsing,
+clarification, confidence scoring, coherence) is defense-in-depth that
+improves safety and UX — it is not the security boundary, and it does
+not need to hold for Control 2 to work.
 
 ```
 # Without Morpheus
 User -> LLM -> calls tools freely -> executes
 
 # With Morpheus
-User -> [Control 1: is the intent clear and valid?]
-     -> LLM
-     -> [Control 2: is this action authorized and coherent?]
-     -> executes (or is blocked)
+User task -> [Control 1: is the intent clear and valid?]   (defense-in-depth)
+          -> LLM
+          -> [Control 2: was this delegated for the task?]  (security boundary)
+          -> executes (or is blocked)
+          -> Application RBAC/OAuth
 ```
+
+Control 2 is designed to stay effective even if Control 1 and any
+upstream prompt-injection classifier fail completely — its Level 0
+decision depends on the task grant, not on anything the model produced.
 
 ---
 
@@ -65,6 +103,7 @@ Validates what the model is about to do before the tool executes.
 LLM -> tools/call morpheus/[tool_name]
             |
        MorpheusProxy
+         Level 0: task authority (was this delegated for the task?)
          Level 1: deterministic checks (risk, rate limit, role, required fields)
          Level 2: LLM-assisted coherence check (optional)
             |
@@ -74,6 +113,18 @@ LLM -> tools/call morpheus/[tool_name]
 ```
 
 The proxy is transparent to the model — it sees the same tool names and schemas.
+
+**Level 0 is the delegation boundary.** It runs first and is NOT subject
+to the `action_validation` toggle. Levels 1 and 2 are heuristics about
+how dangerous an operation *looks* and an operator may disable them;
+Level 0 asks whether the user delegated the capability at all, and no
+toggle should let an agent exercise authority it was never granted.
+
+Order matters. Level 1 classifies risk from the tool's name, so a tool
+named `read_secrets` matches `read_*` → `low` → auto-approved. Level 0
+blocks it anyway when `secrets.read` was not delegated. Putting the
+authority check behind risk classification would never run for exactly
+the reads that matter most.
 
 ### Control Toggles
 
@@ -86,6 +137,10 @@ Three independent toggles managed via `ControlManager` (`morpheus/controls.py`):
 | `coherence_check`    | Control 2 Level 2 (LLM-assisted) | `true`  |
 
 Every toggle change is logged in the audit trail with reason.
+
+**Control 2 Level 0 has no toggle** — see the Control 2 section above.
+It is enabled by attaching a `TaskAuthorityGate` to the `PolicyChecker`
+and cannot be turned off by control state.
 
 ---
 
@@ -122,6 +177,7 @@ morpheus/                          # Backend (Python)
   policies/
     confidence_policy.py           # Low-confidence + ambiguity detection
     ibac.py                        # Intent-Based Access Control (authorization tuples)
+    task_authority.py              # Control 2 Level 0: capability registry + task authority + gate
   proxy/
     proxy_server.py                # MorpheusProxy (MCP proxy implementation)
     policy_checker.py              # Control 2: PolicyChecker (L1 + L2)
@@ -141,6 +197,8 @@ morpheus/                          # Backend (Python)
     test_layer11_proxy_server.py   # Proxy server + discovery + listener API
     test_layer11b_streamable_http.py # Downstream streamable-HTTP transport
     test_layer11c_upstream_streamable.py # Upstream MCP /mcp/ endpoint
+    test_layer16_task_authority.py # Level 0: registry, authority, gate, checker integration
+    test_layer17_delegated_authority_e2e.py # compromised-agent demo + grant surface
 
 src/                               # Frontend (React 19 + TypeScript + Vite)
   App.tsx                          # Routes: / (Pipeline Tester), /config (Domain Configurator)
@@ -239,7 +297,101 @@ The default domain is **Generic BI** (`morpheus/domain/default_bi.py`) with 6 fi
 
 ## Control 2 — Policy Rules
 
-The `PolicyChecker` (`morpheus/proxy/policy_checker.py`) enforces action-level policies in two levels.
+The `PolicyChecker` (`morpheus/proxy/policy_checker.py`) enforces action-level policies in three levels.
+
+### Level 0 — Task Authority (delegated least privilege)
+
+`morpheus/policies/task_authority.py`. Three pieces:
+
+**`CapabilityRegistry`** — normalizes an MCP tool name + arguments into a
+capability, and optionally a concrete resource. Resolution order:
+
+1. Exact tool names beat every pattern, regardless of registration order.
+2. Among competing patterns the **most specific wins**, measured by
+   literal character count — `get_secret_*` (11) beats `get_*` (4)
+   however they were registered.
+3. If the two most specific patterns tie *and* disagree on the
+   capability, the registration is ambiguous → `None` → DENY.
+
+Step 2 is load-bearing. First-registered-wins would let mapping order
+decide authority: with `get_*` → `generic.read` registered before
+`get_secret_*` → `secrets.read`, a call to `get_secret_value` resolves
+to `generic.read` and sails past an explicit `secrets.*` deny.
+
+An unmapped tool resolves to `None` → DENY: a tool Morpheus cannot name
+is one nothing can have delegated.
+
+```python
+registry = CapabilityRegistry()
+registry.register(CapabilityMapping("get_pr_*", "pr.read"))
+registry.register(CapabilityMapping(
+    "read_file", "repo.read",
+    resource_template="repo:{repo}", resource_args=["repo"],
+))
+```
+
+A missing `resource_args` value yields `resource=None`, never a
+half-substituted `"repo:{repo}"` — the literal would match a `repo:*`
+scope by accident.
+
+**`TaskAuthority`** — the grant. Precedence, highest first:
+
+| # | Rule | Reason code |
+| - | ---- | ----------- |
+| 1 | expiry — an expired grant authorizes nothing at all | `task_authority_expired` |
+| 2 | `denied` — explicit deny beats any allow, including `*` | `capability_explicitly_denied` |
+| 3 | `requires_confirmation` | `capability_requires_confirmation` |
+| 4 | `allowed` | `capability_delegated` |
+| 5 | default deny — absence of a grant is not a grant | `capability_not_delegated` |
+
+Resource scoping applies after a capability is admitted. An empty
+`resources` list means capability-level only; a non-empty one requires
+every call to name a resource inside it — including calls naming no
+resource at all (`resource_not_in_scope`), which would otherwise slip
+past scoping entirely.
+
+```python
+TaskAuthority(
+    task="code_review",
+    principal="u-1",
+    allowed=["repo.read", "pr.read", "comments.read"],
+    requires_confirmation=["comments.write"],
+    denied=["deploy.*", "secrets.*"],
+    resources=["repo:acme/api"],
+    expires_at=time.time() + 900,
+)
+```
+
+**`TaskAuthorityGate`** — Level 0 itself.
+
+```python
+PolicyChecker(task_authority_gate=TaskAuthorityGate(registry, authority))
+```
+
+In deployment: `--capability-map <file>` activates it, then grant over
+REST. The grant endpoints are **never MCP tools** — the MCP endpoint is
+what the agent speaks to, and an agent that can grant itself authority
+defeats the layer. Test 17.11 fails the build if one ever leaks.
+
+```bash
+python proxy/http_proxy.py --real-server … --capability-map ./caps.json
+
+curl -X POST localhost:5020/proxy/task-authority -d '{
+  "task": "code_review", "allowed": ["pr.read", "repo.read"],
+  "denied": ["deploy.*"], "ttl_seconds": 900 }'
+```
+
+**Attaching a gate is the opt-in to enforcement.** A gate holding no
+authority denies every call (`no_task_authority`), including after
+`set_authority(None)` — revoking a grant closes the gate rather than
+opening it. An attached-but-unconfigured security gate that passed calls
+through would be the same fail-open this codebase removed from IBAC, and
+would contradict the "every authority path defaults to deny"
+anti-pattern below.
+
+Backwards compatibility lives one level up: a `PolicyChecker` with no
+gate has no Level 0 at all and behaves exactly as it did before this
+layer existed — `level_0_result` is `None`.
 
 ### Level 1 — Deterministic
 
@@ -442,11 +594,24 @@ The session guard (`morpheus/parser/session_guard.py`) detects clarification ano
 - Skipping validation on high-confidence parses
 - Storing session state in chat history
 - LLM making policy decisions (it proposes scores, thresholds decide)
+- **Deriving authority from the agent's own output** — the LLM may
+  propose a capability set; it must never be able to grant itself one
+- **Inferring authority from tool naming conventions** — `read_*` says
+  how an operation looks, not what was delegated
+- **Treating "no rule matched" as permission** — every authority path
+  defaults to deny
+- **Positioning Morpheus as a replacement for application RBAC/ABAC**
+- **Documenting enforcement the code does not perform** — describe what
+  ships, and mark direction as direction. This file has been wrong this
+  way before (see the Implementation status note at the top).
 
 ---
 
 ## Guiding Principle
 
-We do not trust the model's interpretation.
-We surface it, validate it, confirm it with the user,
-then execute deterministically.
+Users delegate tasks, not their entire authority.
+Morpheus exists so an AI agent cannot exercise more authority
+than the task requires — even when the agent is compromised.
+
+The LLM proposes. A deterministic policy decides. The tool executes.
+The application's own authorization still runs afterward.

@@ -220,11 +220,97 @@ Available `PolicyRule` fields:
 - `auto_approve` — skip all checks (default for low risk)
 - `max_calls_per_session` — rate limit per session
 
-## IBAC Integration
+## Level 0 — Task Authority
 
-When IBAC tuples are configured for a capability, the proxy verifies each tool call against the authorization set. A `get_weather` LOW risk tool with a `read:data:*` tuple passes, but a `send_email` without a `write:email` tuple is blocked even if it passes risk classification.
+Level 0 answers "did the user delegate this capability for this task?"
+It runs before Level 1, because Level 1 infers risk from the tool's
+*name* — `read_secrets` matches `read_*`, classifies LOW, and gets
+auto-approved. An authority check behind that would never see it.
 
-Sensitive resources (e.g., `payroll:ceo`) require exact tuple match — wildcards are blocked:
+Level 0 is inactive unless you supply a capability map:
+
+```bash
+python proxy/http_proxy.py \
+  --real-server http://localhost:5010 \
+  --capability-map ./capability-map.json
+```
+
+See [examples/capability-map.example.json](examples/capability-map.example.json).
+
+**The gate starts closed.** With a map configured and no grant yet,
+every call is denied (`no_task_authority`). That is deliberate: the
+alternative leaves a window between startup and the first grant in
+which nothing is enforced.
+
+Grant authority over REST:
+
+```bash
+curl -X POST localhost:5020/proxy/task-authority \
+  -H 'Content-Type: application/json' \
+  -H "X-Proxy-Key: $MORPHEUS_PROXY_KEY" \
+  -d '{
+    "task": "code_review",
+    "principal": "u-1",
+    "allowed": ["pr.read", "repo.read", "comments.read"],
+    "requires_confirmation": ["comments.write"],
+    "denied": ["deploy.*", "secrets.*"],
+    "resources": ["repo:acme/api"],
+    "ttl_seconds": 900
+  }'
+
+curl -X DELETE localhost:5020/proxy/task-authority   # revoke — gate closes
+curl localhost:5020/proxy/task-authority             # inspect
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /proxy/task-authority` | Grant (replaces any prior grant) |
+| `DELETE /proxy/task-authority` | Revoke — every call denies again |
+| `GET /proxy/task-authority` | Inspect the active grant |
+
+**These are REST-only and never MCP tools.** The MCP endpoint is the
+surface the *agent* speaks to; an agent able to grant itself authority
+defeats the entire layer. The grant has to arrive out-of-band from
+whatever component actually knows what the user delegated. Test 17.11
+fails the build if any task-authority tool ever appears in the MCP
+catalogue.
+
+Decision precedence, highest first:
+
+| # | Rule | Reason code |
+|---|---|---|
+| 1 | expiry | `task_authority_expired` |
+| 2 | `denied` (beats any allow, including `*`) | `capability_explicitly_denied` |
+| 3 | `requires_confirmation` | `capability_requires_confirmation` |
+| 4 | `allowed` | `capability_delegated` |
+| 5 | default deny | `capability_not_delegated` |
+
+Unmapped tool → `capability_not_registered`. Resource outside scope →
+`resource_not_in_scope`. Every one lands in the audit trail as
+`policy_applied: level_0:task_authority:<reason>`.
+
+Level 0 ignores the `action_validation` toggle. Levels 1 and 2 are
+heuristics an operator may disable; delegation is the boundary itself.
+
+### `set_validated_intent` is off by default
+
+The validated intent is what Level 2 checks tool arguments against.
+Exposing a setter on the MCP endpoint hands that reference to the agent,
+so a compromised model can rewrite what it is about to be judged
+against. `POST /proxy/intent` (REST) is unaffected. Pass
+`--allow-mcp-intent-write` to restore the old behavior.
+
+## IBAC and the proxy — where authorization actually runs
+
+IBAC authorization tuples are **not** evaluated on the proxy path.
+`MorpheusProxy.call_tool` → `PolicyChecker.check_action` runs Level 0
+(task authority), Level 1 (risk), and Level 2 (coherence). It never
+consults `policies/ibac.py`.
+
+IBAC runs in the **Control 1** pipeline — `main.py` `/api/decide` —
+where it generates authorization tuples from the validated intent and
+evaluates them against execution-plan steps. Its sensitive-resource
+exact-match rule applies there:
 
 ```python
 from policies.ibac import DeterministicEvaluator
@@ -233,6 +319,9 @@ evaluator = DeterministicEvaluator(
     sensitive_resources={"payroll:ceo", "data:all_employees"}
 )
 ```
+
+The delegated-authority check at the proxy hop is **Level 0** — see
+[Task Authority](#level-0--task-authority) below.
 
 ## Disabling Control 2
 

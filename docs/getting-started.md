@@ -154,7 +154,7 @@ cd morpheus
 python tests/run_all_tests.py
 ```
 
-The test suite covers 15 layers (219 tests): schema, domain, confidence, sanitizer, coherence, session guard, validator, clarifier, decision engine, execution, audit, controls, proxy (server + downstream transports + upstream MCP endpoint), MCP server, IBAC, and FastAPI endpoints.
+The test suite covers 17 layers (313 tests): schema, domain, confidence, sanitizer, coherence, session guard, validator, clarifier, decision engine, execution, audit, controls, proxy (server + downstream transports + upstream MCP endpoint), MCP server, IBAC, task authority, delegated-authority E2E, and FastAPI endpoints.
 
 ## Next Steps
 

@@ -1,7 +1,7 @@
 # Morpheus
 
 > **Status:** prototype under active development.
-> Control 1 and Control 2 are functional and tested (219 tests, 15 layers).
+> Control 1 and Control 2 are functional and tested (313 tests, 17 layers).
 > SaaS features (dashboard, multi-tenancy, persistent audit) are not built yet.
 
 > LLMs propose. Morpheus decides.
@@ -147,9 +147,14 @@ for the design rationale.
 The proxy also exposes a native MCP streamable-HTTP server endpoint at
 `/mcp/` on the same FastAPI app and port. Any MCP-compliant client that
 speaks streamable-HTTP can connect directly: tool calls flow through the
-full Control 2 pipeline (Level 1 + Level 2 + IBAC + audit) before being
-forwarded to the downstream MCP server. The proxy looks like a normal
-MCP server to clients, while remaining transparent to the downstream.
+full Control 2 pipeline (Level 0 task authority when configured, then
+Level 1 + Level 2 + audit) before being forwarded to the downstream MCP
+server. The proxy looks like a normal MCP server to clients, while
+remaining transparent to the downstream.
+
+IBAC authorization tuples are **not** evaluated on this path — they run
+in the Control 1 pipeline (`/api/decide`) against execution-plan steps.
+The delegated-authority check at the proxy hop is Level 0.
 
 ```bash
 # Default — endpoint mounted at /mcp/, stateful sessions, admin tools exposed
@@ -450,7 +455,7 @@ morpheus/
 │   └── adapters/
 │       └── fastapi_middleware.py  # ASGI middleware
 └── tests/
-    ├── run_all_tests.py       # Full test suite (219 tests, 15 layers)
+    ├── run_all_tests.py       # Full test suite (313 tests, 17 layers)
     ├── test_cases.py          # E2E mock tests
     └── mock_mcp_server.py     # Mock MCP server for proxy testing
 
