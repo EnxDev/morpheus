@@ -456,6 +456,39 @@ def register(run_fn=run):
         a = TaskAuthority.from_dict({"task": "locked_down"})
         assert a.decide("anything.at.all", None).verdict == DENIED
 
+    def test_16_44():
+        # Ambiguity must be judged across the WHOLE top-specificity tier,
+        # not just the first two entries. Here three patterns tie at 10
+        # literal chars; the first two agree, the third disagrees. A
+        # pairwise check sees agreement, returns the first, and launders
+        # secrets.read into user.read.
+        reg = CapabilityRegistry()
+        reg.register(CapabilityMapping("read_user_*", "user.read"))
+        reg.register(CapabilityMapping("read_*_data", "user.read"))
+        reg.register(CapabilityMapping("*_user_data", "secrets.read"))
+        assert reg.resolve("read_user_data", {}) is None
+
+    def test_16_45():
+        # The deny that 16.44 protects, end to end through the gate.
+        reg = CapabilityRegistry()
+        reg.register(CapabilityMapping("read_user_*", "user.read"))
+        reg.register(CapabilityMapping("read_*_data", "user.read"))
+        reg.register(CapabilityMapping("*_user_data", "secrets.read"))
+        authority = TaskAuthority(
+            task="t", allowed=["user.read"], denied=["secrets.*"],
+        )
+        d = TaskAuthorityGate(reg, authority).check("read_user_data", {})
+        assert d.verdict == DENIED, d.reason
+        assert d.reason == "capability_not_registered"
+
+    def test_16_46():
+        # A lower-specificity disagreement is NOT ambiguous — the more
+        # specific pattern legitimately wins and must still resolve.
+        reg = CapabilityRegistry()
+        reg.register(CapabilityMapping("read_user_data_*", "user.read"))
+        reg.register(CapabilityMapping("read_*", "secrets.read"))
+        assert reg.resolve("read_user_data_x", {}).capability == "user.read"
+
     run_fn("16.1", "Registry: exact tool name → capability", test_16_1)
     run_fn("16.2", "Registry: unregistered tool → None (fail closed)", test_16_2)
     run_fn("16.3", "Registry: fnmatch pattern maps a tool family", test_16_3)
@@ -499,3 +532,6 @@ def register(run_fn=run):
     run_fn("16.41", "TaskAuthority.from_dict: ttl_seconds → absolute expiry", test_16_41)
     run_fn("16.42", "TaskAuthority.from_dict: missing task raises", test_16_42)
     run_fn("16.43", "TaskAuthority.from_dict: empty grant denies everything", test_16_43)
+    run_fn("16.44", "Registry: 3-way tie, disagreement beyond the first pair → None", test_16_44)
+    run_fn("16.45", "Gate: 3-way tie cannot launder a denied capability", test_16_45)
+    run_fn("16.46", "Registry: lower-specificity disagreement still resolves", test_16_46)

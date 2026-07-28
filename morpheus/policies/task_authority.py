@@ -150,18 +150,22 @@ class CapabilityRegistry:
     def _resolve_pattern(self, tool_name: str) -> CapabilityMapping | None:
         """Pick the most specific matching pattern, or None if ambiguous.
 
-        A tie that disagrees on the capability is unresolvable, so it
-        fails closed. Ties that agree keep registration order.
+        Ambiguity is judged across the whole top-specificity tier, not
+        just its first two members: three patterns can tie, the first
+        two agree, and a third disagree. A pairwise check sees agreement
+        and returns the first, laundering the third's capability — so a
+        tool the operator left ambiguous resolves to something an
+        explicit deny never sees.
+
+        Lower-specificity disagreement is not ambiguity. A more specific
+        pattern is meant to win, so only the top tier is consulted.
         """
         matches = [m for m in self._patterns if fnmatch(tool_name, m.tool_pattern)]
         if not matches:
             return None
         matches.sort(key=lambda m: m.specificity, reverse=True)
-        if (
-            len(matches) > 1
-            and matches[0].specificity == matches[1].specificity
-            and matches[0].capability != matches[1].capability
-        ):
+        top = matches[0].specificity
+        if len({m.capability for m in matches if m.specificity == top}) > 1:
             return None
         return matches[0]
 
