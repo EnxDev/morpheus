@@ -169,6 +169,13 @@ deployments where session pinning to one proxy replica is awkward.
 
 ### 4.5. Tool argument schemas — `arguments_json: str` per `mcp_bridge.py`
 
+> **Superseded.** `/mcp/` now advertises each downstream tool's own
+> `inputSchema` and returns denials as `isError` tool results. The stdio
+> bridge keeps the `arguments_json` form described here. With
+> `--capability-map`, §4.6's management tools are not registered and
+> `/mcp/` takes per-run bearer tokens instead of `MORPHEUS_PROXY_KEY`.
+> See [mcp-proxy.md](mcp-proxy.md#run-grants-for-unattended-agents).
+
 Each proxied tool is registered with FastMCP using a single `arguments_json:
 str` parameter, mirroring [mcp_bridge.py:160](../morpheus/proxy/mcp_bridge.py#L160).
 The tool's docstring documents the expected JSON shape so the model has

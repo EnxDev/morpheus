@@ -10,24 +10,71 @@ Architecture in one sentence: a :class:`UpstreamMcp` instance wraps a
 hands the FastAPI parent app a mountable ASGI sub-app plus the
 lifespan context that sub-app needs.
 
+Two modes, chosen by ``proxy.run_grants``. With run grants, each run
+authenticates with its own bearer token and its grant alone decides
+every call; no management tools are exposed. Without, the shared proxy
+key guards the mount and Control 2 (L0/L1/L2) decides.
+
 See ``docs/streamable-http-upstream.md`` for the full design — the
 locked decisions in §4 are the contract this module follows.
 """
 
 from __future__ import annotations
 
+import functools
 import json
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+import anyio.to_thread
 from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken
+from fastmcp.server.auth.auth import TokenVerifier
+from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools.base import ToolResult
 from fastmcp.tools.tool import Tool
+from mcp.types import ContentBlock, TextContent
+from pydantic import PrivateAttr, TypeAdapter, ValidationError
 
 if TYPE_CHECKING:
     from controls import ControlManager
+    from policies.task_authority import RunGrants
     from proxy.proxy_server import MorpheusProxy
 
 
 _DEFAULT_MOUNT_PATH = "/mcp/"
+_EMPTY_SCHEMA = {"type": "object", "properties": {}}
+_CONTENT_BLOCK = TypeAdapter(ContentBlock)
+
+
+class RunTokenVerifier(TokenVerifier):
+    """Admits a request only if its bearer token proves a known run.
+
+    The AccessToken carries no ``expires_at``: grant expiry is a policy
+    decision with a reason code, not a transport 401.
+    """
+
+    def __init__(self, run_grants: "RunGrants") -> None:
+        super().__init__()
+        self._run_grants = run_grants
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        run_id = self._run_grants.authenticate(token)
+        if run_id is None:
+            return None
+        return AccessToken(token=token, client_id=run_id, scopes=[])
+
+
+class _ProxiedTool(Tool):
+    """A downstream tool advertised with its own inputSchema.
+
+    FastMCP does not validate arguments for a Tool subclass; they reach
+    ``run`` raw and the downstream validates them.
+    """
+
+    _dispatch: Callable[[str, dict], Awaitable[ToolResult]] = PrivateAttr()
+
+    async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        return await self._dispatch(self.name, arguments)
 
 
 class ProxyKeyAuthMiddleware:
@@ -89,19 +136,7 @@ class ProxyKeyAuthMiddleware:
 
 
 def _extract_text(result: Any) -> str:
-    """Extract a flat text representation from an MCP tool result.
-
-    The proxy's call_tool returns the downstream's ``result`` block,
-    which in MCP shape looks like ``{"content": [{"type": "text",
-    "text": "..."}], "isError": bool}``. We flatten to a single string
-    so the MCP-server tool handler can return ``str`` (FastMCP turns
-    that back into a TextContent). Mirrors mcp_bridge.py:206-222 but
-    duplicated rather than imported because the bridge entangles its
-    helper with stdio-specific module globals.
-
-    Future cleanup: extract a shared helper if a third consumer
-    appears.
-    """
+    """Flatten an MCP tool result to one string (used for error text)."""
     if isinstance(result, str):
         return result
     if isinstance(result, dict):
@@ -116,6 +151,53 @@ def _extract_text(result: Any) -> str:
     return str(result)
 
 
+def _content_blocks(result: Any) -> list[ContentBlock]:
+    if not isinstance(result, dict):
+        return [TextContent(type="text", text=_extract_text(result))]
+    blocks = []
+    for raw in result.get("content") or []:
+        try:
+            blocks.append(_CONTENT_BLOCK.validate_python(raw))
+        except ValidationError:
+            blocks.append(TextContent(type="text", text=json.dumps(raw, default=str)))
+    return blocks
+
+
+def _to_tool_result(envelope: dict) -> ToolResult:
+    """Map the proxy's ``{status, decision, result}`` envelope to an MCP tool result.
+
+    Denials and failures are tool errors (``isError``), never protocol
+    errors, so the model can read why. ``meta.morpheus`` carries the
+    machine-readable status and, on the run path, the reason code.
+    """
+    status = envelope["status"]
+    decision = envelope.get("decision") or {}
+    result = envelope.get("result")
+    meta: dict[str, Any] = {"status": status}
+    if "run_id" in decision:
+        meta["reason"] = decision.get("reason")
+        if decision["run_id"] is not None:
+            meta["run_id"] = decision["run_id"]
+    else:
+        meta["policy_applied"] = decision.get("policy_applied")
+
+    if status == "blocked":
+        reason = meta.get("reason") or decision.get("reason") or "blocked by policy"
+        return ToolResult(content=f"Denied by Morpheus: {reason}", is_error=True,
+                          meta={"morpheus": meta})
+    if status == "error":
+        return ToolResult(content=_extract_text(result), is_error=True,
+                          meta={"morpheus": meta})
+
+    body = result if isinstance(result, dict) else {}
+    structured = body.get("structuredContent")
+    if not isinstance(structured, dict):
+        structured = None
+    is_error = bool(body.get("isError"))
+    return ToolResult(content=_content_blocks(result), structured_content=structured,
+                      is_error=is_error, meta={"morpheus": meta})
+
+
 class UpstreamMcp:
     """The MCP-server-side half of the proxy.
 
@@ -124,6 +206,11 @@ class UpstreamMcp:
     three management tools (``set_validated_intent``, ``get_proxy_status``,
     ``get_proxy_audit``), and subscribes to the proxy's
     tools-changed event so the FastMCP catalogue stays in sync.
+
+    In run mode (``proxy.run_grants`` set) FastMCP authenticates every
+    request with :class:`RunTokenVerifier` and no management tools are
+    registered: they bypass the grant, and ``get_proxy_audit`` would
+    show one run every other run's arguments.
 
     Construction does not start a server. The caller obtains the ASGI
     sub-app via :attr:`asgi_app` and the lifespan context via
@@ -166,15 +253,26 @@ class UpstreamMcp:
         self._intent_provider = intent_provider
         self._intent_setter = intent_setter
 
-        # Build the FastMCP instance.
-        self._mcp: FastMCP = FastMCP(
-            "Morpheus Proxy",
-            instructions=(
-                "Morpheus HTTP proxy MCP endpoint. Every tools/call is "
-                "validated by Control 2 (policy + coherence) before being "
-                "forwarded to the downstream MCP server."
-            ),
-        )
+        run_grants = proxy.run_grants
+        self._run_mode = run_grants is not None
+        if self._run_mode:
+            self._mcp: FastMCP = FastMCP(
+                "Morpheus Proxy",
+                instructions=(
+                    "Morpheus MCP proxy. Every tools/call is decided by this "
+                    "run's grant before anything reaches the downstream server."
+                ),
+                auth=RunTokenVerifier(run_grants),
+            )
+        else:
+            self._mcp = FastMCP(
+                "Morpheus Proxy",
+                instructions=(
+                    "Morpheus HTTP proxy MCP endpoint. Every tools/call is "
+                    "validated by Control 2 (policy + coherence) before being "
+                    "forwarded to the downstream MCP server."
+                ),
+            )
 
         # Track which proxied tool names are currently registered so
         # the tools-changed handler (Commit 6) can diff against the
@@ -188,7 +286,7 @@ class UpstreamMcp:
         self._asgi_app = None
 
         self._register_proxied_tools()
-        if self._expose_admin_tools:
+        if self._expose_admin_tools and not self._run_mode:
             self._register_admin_tools()
 
         # Subscribe to live discovery changes — when the downstream
@@ -196,89 +294,49 @@ class UpstreamMcp:
         # and we re-sync the FastMCP catalogue (real body in Commit 6).
         self._proxy.add_tools_changed_listener(self._handle_tools_changed)
 
-    # ── Tool registration (real bodies land in Commit 3) ─────────────
+    # ── Tool registration ────────────────────────────────────────────
 
     def _register_proxied_tools(self) -> None:
-        """Register every tool returned by ``proxy.get_proxied_tools``.
-
-        Each tool is exposed with a single ``arguments_json: str``
-        parameter, mirroring the pattern in ``mcp_bridge.py``: the
-        adapter parses the JSON string, calls ``proxy.call_tool``, and
-        translates the proxy's ``{status, result, decision}`` envelope
-        back into a flat string the MCP client receives as the tool's
-        text content.
-
-        Schema-faithful per-tool argument surfacing is roadmap (see
-        design doc §11). v1 keeps the stdio bridge's JSON-string form.
-        """
+        """Register every tool returned by ``proxy.get_proxied_tools``."""
         for tool_def in self._proxy.get_proxied_tools():
             self._register_one_proxied_tool(tool_def)
 
     def _register_one_proxied_tool(self, tool_def: dict) -> None:
         name = tool_def["name"]
-        description = tool_def.get("description", "")
-        input_schema = tool_def.get("inputSchema", {})
-
-        handler = self._make_proxied_handler(name)
-        handler.__name__ = name
-        handler.__doc__ = (
-            f"[Proxied via Morpheus] {description}\n\n"
-            f"Pass arguments as a JSON string. Expected shape "
-            f"(MCP inputSchema):\n{json.dumps(input_schema, indent=2)}"
+        tool = _ProxiedTool(
+            name=name,
+            description=tool_def.get("description") or None,
+            parameters=tool_def.get("inputSchema") or _EMPTY_SCHEMA,
         )
-        self._mcp.add_tool(Tool.from_function(handler))
+        tool._dispatch = self._dispatch
+        self._mcp.add_tool(tool)
         self._registered_proxied_tools.add(name)
 
-    def _make_proxied_handler(self, tool_name: str) -> Callable[[str], str]:
-        """Build the closure that handles one proxied tool call.
+    async def _dispatch(self, tool_name: str, arguments: dict) -> ToolResult:
+        """Route one call through the proxy off the event loop; the proxy does blocking HTTP.
 
-        The closure captures ``tool_name`` and reads
-        ``self._intent_provider`` / ``self._control_manager`` lazily
-        each call so live changes (e.g. an operator flipping a control,
-        or a client setting a new validated intent) take effect on the
-        very next call.
+        Controls and intent are read per call so an operator's change
+        takes effect on the very next one.
         """
-        proxy = self._proxy
-
-        def handler(arguments_json: str = "{}") -> str:
-            try:
-                args = json.loads(arguments_json) if arguments_json else {}
-            except json.JSONDecodeError:
-                return f"ERROR: Invalid JSON arguments: {arguments_json[:100]}"
-
+        if self._run_mode:
+            token = get_access_token()
+            call = functools.partial(
+                self._proxy.call_tool_for_run,
+                token.client_id if token else None, tool_name, arguments,
+            )
+        else:
             controls = None
             if self._control_manager is not None:
                 controls = self._control_manager.get_controls().to_dict()
-
-            intent = None
-            if self._intent_provider is not None:
-                intent = self._intent_provider()
-
-            result = proxy.call_tool(
+            intent = self._intent_provider() if self._intent_provider is not None else None
+            call = functools.partial(
+                self._proxy.call_tool,
                 tool_name=tool_name,
-                arguments=args,
+                arguments=arguments,
                 original_intent=intent,
                 controls_active=controls,
             )
-
-            status = result["status"]
-            decision = result.get("decision", {})
-
-            if status == "blocked":
-                reason = decision.get("reason", "Blocked by Morpheus policy")
-                return f"BLOCKED: {reason}"
-
-            if status == "error":
-                inner = result.get("result", {})
-                return f"ERROR: {_extract_text(inner)}"
-
-            inner = result.get("result", {})
-            text = _extract_text(inner)
-            if status == "bypassed":
-                return f"[BYPASSED] {text}"
-            return text
-
-        return handler
+        return _to_tool_result(await anyio.to_thread.run_sync(call))
 
     def _register_admin_tools(self) -> None:
         """Register the three management tools.
@@ -432,3 +490,7 @@ class UpstreamMcp:
     @property
     def expose_admin_tools(self) -> bool:
         return self._expose_admin_tools
+
+    @property
+    def run_mode(self) -> bool:
+        return self._run_mode

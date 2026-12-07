@@ -14,9 +14,16 @@ attempted — only whether the capability was delegated.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import hmac
+import math
+import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from typing import Callable
 
 
 # ── Verdicts ────────────────────────────────────────────────────────────────
@@ -368,3 +375,139 @@ class TaskAuthorityGate:
     @property
     def registry(self) -> CapabilityRegistry:
         return self._registry
+
+
+# ── Per-run grants ──────────────────────────────────────────────────────────
+
+# How long an expired grant stays resolvable, so its calls get
+# task_authority_expired / run_grant_revoked rather than a bare 401.
+RETENTION_SECONDS = 3600.0
+
+_TOKEN_PREFIX = "mrt_"
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class RunGrant:
+    """One unattended run's task authority. ``authority.expires_at`` is always set."""
+
+    run_id: str
+    authority: TaskAuthority
+    token_digest: str
+    issued_at: float
+    revoked_at: float | None = None
+
+    def to_dict(self) -> dict:
+        """Never includes the token or its digest — this reaches the audit trail."""
+        return {
+            "run_id": self.run_id,
+            "issued_at": self.issued_at,
+            "revoked_at": self.revoked_at,
+            **self.authority.to_dict(),
+        }
+
+
+class RunGrants:
+    """Per-run task authority, keyed by the bearer token that proves the run.
+
+    The grant alone decides a run's calls: intent, name-based risk and
+    coherence never take part. Anything short of ALLOWED denies, because
+    an unattended run has nobody to confirm.
+
+    Writers copy-on-write the grant map under a lock; readers take one
+    ``dict.get`` from whichever map is current, so a read never sees a
+    half-applied write and no run's write touches another run's entry.
+    """
+
+    def __init__(
+        self,
+        registry: CapabilityRegistry,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._registry = registry
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._grants: dict[str, RunGrant] = {}
+
+    def issue(self, data: dict) -> tuple[RunGrant, str]:
+        """Issue a grant and return it with its bearer token — the only time the token exists.
+
+        ``ttl_seconds`` is required: a run grant that never expires is
+        exactly the standing credential this exists to replace.
+        """
+        ttl = data.get("ttl_seconds")
+        if ttl is None or isinstance(ttl, bool) or not math.isfinite(float(ttl)) or float(ttl) <= 0:
+            raise ValueError("a run grant needs a finite ttl_seconds > 0")
+        now = self._clock()
+        authority = TaskAuthority.from_dict(
+            {k: v for k, v in data.items() if k not in ("expires_at", "run_id")},
+            now=now,
+        )
+        run_id = "run_" + secrets.token_hex(8)
+        token = f"{_TOKEN_PREFIX}{run_id}.{secrets.token_urlsafe(32)}"
+        grant = RunGrant(run_id, authority, _digest(token), now)
+        with self._lock:
+            kept = {
+                rid: g for rid, g in self._grants.items()
+                if g.authority.expires_at + RETENTION_SECONDS > now
+            }
+            kept[run_id] = grant
+            self._grants = kept
+        return grant, token
+
+    def revoke(self, run_id: str) -> RunGrant | None:
+        """Revoke a run. Idempotent: a second revoke keeps the first ``revoked_at``."""
+        with self._lock:
+            grant = self._grants.get(run_id)
+            if grant is None or grant.revoked_at is not None:
+                return grant
+            grant = dataclasses.replace(grant, revoked_at=self._clock())
+            self._grants = {**self._grants, run_id: grant}
+            return grant
+
+    def authenticate(self, token: str) -> str | None:
+        """Return the run_id a token proves, or None."""
+        if not token.startswith(_TOKEN_PREFIX):
+            return None
+        run_id, sep, secret = token[len(_TOKEN_PREFIX):].partition(".")
+        if not (run_id and sep and secret):
+            return None
+        grant = self._grants.get(run_id)
+        if grant is None or not hmac.compare_digest(_digest(token), grant.token_digest):
+            return None
+        return run_id
+
+    def check(self, run_id: str | None, tool_name: str, arguments: dict) -> AuthorityDecision:
+        """Decide one tools/call for a run. First match wins; every outcome has a code.
+
+        Revocation and expiry are judged before the tool resolves, so a
+        dead grant never reports a capability reason.
+        """
+        if run_id is None:
+            return AuthorityDecision(DENIED, "no_run_credential")
+        grant = self._grants.get(run_id)
+        if grant is None:
+            return AuthorityDecision(DENIED, "run_not_found")
+        authority = grant.authority
+        if grant.revoked_at is not None:
+            return AuthorityDecision(DENIED, "run_grant_revoked", task=authority.task)
+        now = self._clock()
+        if authority.is_expired(now):
+            return AuthorityDecision(DENIED, "task_authority_expired", task=authority.task)
+        resolved = self._registry.resolve(tool_name, arguments)
+        if resolved is None:
+            return AuthorityDecision(DENIED, "capability_not_registered", task=authority.task)
+        decision = authority.decide(resolved.capability, resolved.resource, now)
+        if decision.verdict != ALLOWED:
+            decision.verdict = DENIED
+        return decision
+
+    @property
+    def registry(self) -> CapabilityRegistry:
+        return self._registry
+
+    def list(self) -> list[RunGrant]:
+        return list(self._grants.values())

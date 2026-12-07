@@ -8,6 +8,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
+- **Every agent on `/mcp/` shared one task grant.** **Breaking change**
+  for `/mcp/` on proxies started with `--capability-map`.
+
+  `/mcp/` checked calls against the single grant at
+  `/proxy/task-authority`, and every client holding `MORPHEUS_PROXY_KEY`
+  acted under it. Two concurrent runs could not hold different scopes.
+  Each run could use the other's resources, and revoking one task's
+  grant cut off every run.
+
+  With a capability map, `/mcp/` now enforces per-run grants. The
+  orchestrator issues each run a grant and a bearer token with
+  `POST /proxy/runs` (operator key, `ttl_seconds` required), and
+  revokes it with `DELETE /proxy/runs/{run_id}`. The proxy takes the
+  run identity only from the verified token. A `run_id` in tool
+  arguments has no effect. The grant alone decides each call. Intent,
+  Level 1 name-based risk, and Level 2 coherence take no part, and
+  `requires_confirmation` denies because nobody can confirm an
+  unattended run. A call without a valid matching grant is denied before
+  it is forwarded, with a reason code in the audit log.
+
+  `/mcp/` no longer accepts `MORPHEUS_PROXY_KEY` when a capability map
+  is set, and it registers no management tools in that mode, since
+  `get_proxy_audit` would show each run every other run's arguments.
+  Clients must switch to a run token. REST `/proxy/call` and
+  `/proxy/task-authority` are unchanged.
+
+- **The agent's proxy key could rewrite its own task grant.** **Breaking
+  change** for keyed deployments of `proxy/http_proxy.py`.
+
+  `MORPHEUS_PROXY_KEY` authorized the agent-facing endpoints (`/mcp/`,
+  `/proxy/call`) and the operator control plane alike. An agent holding the
+  key from its MCP config could `POST /proxy/task-authority`
+  `{"allowed": ["*"]}` and then call a capability the operator had explicitly
+  denied. It could also rewrite the Level 2 intent through `POST /proxy/intent`,
+  or switch Levels 1 and 2 off with a per-request `controls_active` on
+  `/proxy/call`.
+
+  Those writes now need a separate operator key, `MORPHEUS_ADMIN_KEY`. The
+  agent's key gets 401 there. A proxy with `MORPHEUS_PROXY_KEY` set and no
+  admin key refuses them with 403 instead of falling back to the shared key.
+  Equal keys are a startup error. The operator key also passes the agent-level
+  REST reads such as `/proxy/audit`. Dev mode (neither key set) is unchanged.
+  Deployments that grant over REST must set `MORPHEUS_ADMIN_KEY` and send it
+  on grant, revoke and intent calls.
+
 - **Control 2 Level 0 — task authority (delegated least privilege).** New
   `morpheus/policies/task_authority.py` adds a deterministic authorization gate
   that runs on every `tools/call` *before* Level 1 risk classification.
@@ -88,6 +133,11 @@ Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 
 ### Fixed
 
+- **The stdio proxy bridge crashed at startup.** `proxy/mcp_bridge.py` called
+  `MorpheusProxy(real_server_url=...)`, a keyword the constructor lost when it
+  was renamed `real_server_or_transport`. Every `python proxy/mcp_bridge.py`
+  run raised `TypeError` before serving a tool. No test constructed the
+  bridge. Layer 11 now does.
 - **Capability-map ambiguity check missed disagreements past the first pair.** `CapabilityRegistry._resolve_pattern` compared only the top two matches when detecting an ambiguous same-specificity tie. With three patterns tied at the top specificity where the first two agreed and a third disagreed, the guard was skipped and the first match returned — laundering the third's capability. `read_user_*` → `user.read`, `read_*_data` → `user.read`, `*_user_data` → `secrets.read` (all specificity 10) resolved `read_user_data` to `user.read`, past an explicit `secrets.*` deny. Ambiguity is now judged across the whole top-specificity tier.
 - **Capability-map pattern precedence.** `CapabilityRegistry` resolves competing fnmatch patterns by specificity (literal character count) rather than registration order, and fails closed on an ambiguous tie that disagrees on the capability. First-registered-wins let mapping order decide authority: `get_*` → `generic.read` registered before `get_secret_*` → `secrets.read` resolved `get_secret_value` to `generic.read`, past an explicit `secrets.*` deny.
 - **Test layer 11b D.3 timing dependency.** The test armed a session-drop from a watcher thread polling every 10 ms, so its outcome depended on whether the re-arm landed on the re-init's `initialize` (fatal) or its `notifications/initialized` (harmless) — an ordering that shifts with interpreter speed, making it pass on Python 3.10 and fail on 3.11 without the transport behaving differently. The mock gained a `kill_method` targeting mechanism and the test now drops both `tools/call` requests deterministically.
@@ -106,6 +156,28 @@ Surfaced by the multilingual analysis at `docs/multilingual-analysis.md` §2.6.
 
 ### Changed
 
+- **`/mcp/` tools take the downstream's typed arguments, and denials are
+  MCP tool errors.** **Breaking change** for `/mcp/` clients. Each proxied
+  tool used to take one `arguments_json: str` parameter and returned a
+  denial as plain text starting with `BLOCKED:`. A tool now advertises
+  the downstream tool's own `inputSchema` and takes its arguments
+  directly. A denial returns `isError: true` with the decision in
+  `_meta.morpheus`: the reason code on run grants, `policy_applied`
+  otherwise. A forwarded result keeps the downstream's content
+  blocks, `structuredContent`, and `isError`. A bypassed call is marked
+  in `_meta.morpheus.status` instead of a `[BYPASSED]` text prefix. The
+  stdio bridge (`proxy/mcp_bridge.py`) keeps the old form.
+- **An explicit Level 0 grant is no longer re-blocked by Level 1's
+  name-inferred confirmation default.** Before, a capability the operator
+  delegated (`merge_pull_request` → `pr.merge`, `run_workflow` → `ci.run`) was
+  still blocked with "Unknown-risk tool … requires confirmation" because its
+  name matched no risk pattern. Nothing on the proxy could confirm it and the
+  CLI cannot add `PolicyRule`s, so the capability was unreachable. Now, when
+  Level 0 returns `capability_delegated`, Level 1's default high- and
+  unknown-risk confirmation rule is skipped. The grant's own
+  `requires_confirmation` list decides instead. Operator `PolicyRule`s, rate
+  limits, role blocks and Level 2 still apply. Without a gate, behavior is
+  unchanged.
 - `ToolDiscovery` and `MorpheusProxy` now accept either a URL or a pre-built `DownstreamTransport`. URL-accepting constructors remain backwards compatible.
 - `tool_call_forwarded` and `tool_call_failed` audit events include a `transport` field. Additive; no existing field changed.
 - New audit event `downstream_session_reinitialized` emitted when the streamable-HTTP transport recovers from a lost session.

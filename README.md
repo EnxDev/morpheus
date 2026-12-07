@@ -1,7 +1,7 @@
 # Morpheus
 
 > **Status:** prototype under active development.
-> Control 1 and Control 2 are functional and tested (313 tests, 17 layers).
+> Control 1 and Control 2 are functional and tested (351 tests, 18 layers).
 > SaaS features (dashboard, multi-tenancy, persistent audit) are not built yet.
 
 > LLMs propose. Morpheus decides.
@@ -146,11 +146,29 @@ for the design rationale.
 
 The proxy also exposes a native MCP streamable-HTTP server endpoint at
 `/mcp/` on the same FastAPI app and port. Any MCP-compliant client that
-speaks streamable-HTTP can connect directly: tool calls flow through the
-full Control 2 pipeline (Level 0 task authority when configured, then
-Level 1 + Level 2 + audit) before being forwarded to the downstream MCP
-server. The proxy looks like a normal MCP server to clients, while
-remaining transparent to the downstream.
+speaks streamable-HTTP can connect directly. Each proxied tool keeps the
+downstream tool's typed argument schema, and a denied call comes back
+as an MCP tool error (`isError: true`).
+
+**The default for unattended agent runs is a run grant.** Start the
+proxy with `--capability-map` and `MORPHEUS_ADMIN_KEY`. The orchestrator
+then calls `POST /proxy/runs` once per run with an explicit, expiring
+grant, for example `repo.read` on `repo:acme/api` for 30 minutes. It
+gets back a token for that run alone. The agent sends the token as
+`Authorization: Bearer <token>` to `/mcp/`. The proxy takes the run's
+identity from that token only. Each `tools/call` is checked against
+that run's grant, and nothing else decides: no intent, no name-based
+risk rule, no LLM. A call without a valid matching grant is denied
+before it reaches the downstream. Revoking or expiring one run's grant
+leaves every other run working. See
+[Run grants for unattended agents](docs/mcp-proxy.md#run-grants-for-unattended-agents)
+for the operator setup and the decision order.
+
+Without a capability map, `/mcp/` takes the shared `MORPHEUS_PROXY_KEY`
+and runs Level 1 and Level 2. The REST `/proxy/call` route and the stdio
+entry points enforce differently. The
+[entry-point table](docs/mcp-proxy.md#entry-points-and-their-enforcement)
+lists each one.
 
 IBAC authorization tuples are **not** evaluated on this path — they run
 in the Control 1 pipeline (`/api/decide`) against execution-plan steps.
@@ -171,11 +189,15 @@ MORPHEUS_MCP_STATELESS=true python proxy/http_proxy.py --real-server http://loca
 ```
 
 A typical MCP client config points the server URL at
-`http://localhost:5020/mcp/` and uses the same authentication header as
-the REST endpoints (`X-Proxy-Key` or `Authorization: Bearer …`, when
-`MORPHEUS_PROXY_KEY` is set). Three management tools — `set_validated_intent`,
-`get_proxy_status`, `get_proxy_audit` — are exposed alongside the proxied
-catalogue by default; pass `--no-admin-mcp-tools` to suppress them.
+`http://localhost:5020/mcp/` and sends its run token as
+`Authorization: Bearer …`. Grants, revocations, and intent writes take a
+separate operator key, `MORPHEUS_ADMIN_KEY`, so an agent cannot use the
+credential in its own config to widen its authority.
+Without a capability map, two read-only management tools,
+`get_proxy_status` and `get_proxy_audit`, are exposed alongside the
+proxied catalogue; pass `--no-admin-mcp-tools` to suppress them. With a
+capability map, no management tool is registered.
+`set_validated_intent` is off unless you pass `--allow-mcp-intent-write`.
 
 See [docs/streamable-http-upstream.md](docs/streamable-http-upstream.md)
 for the design rationale, session lifecycle, and lifespan-wiring details.
@@ -266,7 +288,9 @@ classification is the primary mechanism. A tool called `bulk_erase` or `emailSen
 won't match any name pattern but will be caught if its description mentions
 "permanently removes" or "send".
 If neither signal matches, the tool is classified as `unknown` and requires
-both coherence check and confirmation before execution.
+both coherence check and confirmation before execution. With Level 0
+active, a capability the grant explicitly allows skips that default
+confirmation; the grant's own `requires_confirmation` list decides.
 
 ### Level 2 — LLM-Assisted Coherence Check (optional)
 
@@ -455,7 +479,7 @@ morpheus/
 │   └── adapters/
 │       └── fastapi_middleware.py  # ASGI middleware
 └── tests/
-    ├── run_all_tests.py       # Full test suite (313 tests, 17 layers)
+    ├── run_all_tests.py       # Full test suite (351 tests, 18 layers)
     ├── test_cases.py          # E2E mock tests
     └── mock_mcp_server.py     # Mock MCP server for proxy testing
 

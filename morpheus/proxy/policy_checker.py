@@ -476,7 +476,8 @@ class PolicyChecker:
     check_action flow:
       0. Run Level 0 (task authority) if a gate is attached. Anything
          other than ALLOWED blocks here — Levels 1 and 2 never run.
-      1. Run Level 1 (deterministic)
+      1. Run Level 1 (deterministic); an ALLOWED grant waives the default
+         rules' requires_confirmation, never an operator rule's
       2. If L1 = blocked or bypassed -> return immediately
       3. If L1 = approved -> return approved (Level 2 not needed)
       4. If L1 = passed_to_level_2 and coherence_check enabled:
@@ -544,6 +545,7 @@ class PolicyChecker:
         controls_active: dict[str, bool],
         session_id: str,
         user_role: str | None,
+        delegated: bool = False,
     ) -> L1Decision:
         """Level 1: Fully deterministic. No LLM involved."""
 
@@ -593,8 +595,11 @@ class PolicyChecker:
                     rule_applied=f"{rule_name}:missing_field",
                 )
 
-        # Requires confirmation (high risk always, unknown by default)
-        if rule.requires_confirmation:
+        # Requires confirmation (high risk always, unknown by default).
+        # A name-based default must not override an explicit grant; the grant
+        # carries its own requires_confirmation list, enforced at Level 0.
+        is_default_rule = any(rule is r for r in DEFAULT_RULES.values())
+        if rule.requires_confirmation and not (delegated and is_default_rule):
             return L1Decision(
                 status="blocked",
                 reason=f"{risk_level.capitalize()}-risk tool '{tool_name}' requires confirmation",
@@ -663,6 +668,7 @@ class PolicyChecker:
         decision = self._check_levels_1_2(
             tool_name, arguments, original_intent,
             controls_active, session_id, user_role,
+            delegated=gate is not None,
         )
         decision.level_0_result = level_0_result
         return decision
@@ -675,11 +681,12 @@ class PolicyChecker:
         controls_active: dict[str, bool],
         session_id: str,
         user_role: str | None,
+        delegated: bool = False,
     ) -> ActionDecision:
         """Run Level 1, then Level 2 if needed."""
 
         # Step 1: Run Level 1
-        l1 = self._check_level_1(tool_name, arguments, original_intent, controls_active, session_id, user_role)
+        l1 = self._check_level_1(tool_name, arguments, original_intent, controls_active, session_id, user_role, delegated)
 
         # Step 2: L1 blocked or bypassed — return immediately
         if l1.status in ("blocked", "bypassed"):

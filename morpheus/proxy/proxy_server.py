@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from audit.logger import AuditLogger
+from policies.task_authority import ALLOWED, RunGrants
 from proxy.discovery import ToolDiscovery, ToolDefinition
 from proxy.policy_checker import PolicyChecker, ActionDecision
 from proxy.transport import DownstreamTransport, PlainJsonRpcTransport, StubTransport
@@ -34,6 +35,7 @@ class MorpheusProxy:
         real_server_or_transport: str | DownstreamTransport | None = None,
         policy_checker: PolicyChecker | None = None,
         logger: AuditLogger | None = None,
+        run_grants: RunGrants | None = None,
     ) -> None:
         # Three construction modes:
         #  - DownstreamTransport instance: use as-is (test fixtures, advanced wiring).
@@ -58,6 +60,8 @@ class MorpheusProxy:
         # initial discovery and every subsequent tool call.
         self._discovery = ToolDiscovery(self._transport)
         self._policy_checker = policy_checker or PolicyChecker()
+        # The single switch for the MCP front: set → per-run grants decide.
+        self._run_grants = run_grants
 
         # Hook the transport's re-init callback so session re-inits are
         # visible in the audit trail. The transport exposes ``_on_reinit``
@@ -253,6 +257,68 @@ class MorpheusProxy:
             }
 
         # Approved or bypassed — forward tools/call to real server
+        return self._forward(
+            tool_name, arguments, decision.status, decision.to_dict(), controls_active,
+        )
+
+    def call_tool_for_run(
+        self,
+        run_id: str | None,
+        tool_name: str,
+        arguments: dict,
+    ) -> dict[str, Any]:
+        """Intercept a run's tools/call: its grant alone decides, then forward or block.
+
+        ``run_id`` comes from the authenticated bearer token, never from
+        the arguments. PolicyChecker, intent and controls are not
+        consulted — an unattended run is judged only on what was delegated.
+        """
+        if self._run_grants is None:
+            raise RuntimeError("call_tool_for_run needs a proxy built with run_grants")
+
+        self._logger.log("tool_call_intercepted", {
+            "tool": tool_name,
+            "arguments": arguments,
+            "run_id": run_id,
+        })
+
+        authority = self._run_grants.check(run_id, tool_name, arguments)
+        policy_applied = f"run_grant:{authority.reason}"
+        status = "approved" if authority.verdict == ALLOWED else "blocked"
+
+        self._logger.log("policy_decision", {
+            "tool": tool_name,
+            "status": status,
+            "reason": authority.reason,
+            "policy_applied": policy_applied,
+            "run_id": run_id,
+            "task": authority.task,
+            "capability": authority.capability,
+            "resource": authority.resource,
+        })
+
+        decision = {**authority.to_dict(), "run_id": run_id, "policy_applied": policy_applied}
+        if status == "blocked":
+            return {
+                "status": "blocked",
+                "decision": decision,
+                "result": {
+                    "content": [{"type": "text", "text": f"Blocked: {authority.reason}"}],
+                    "isError": True,
+                },
+            }
+        return self._forward(tool_name, arguments, status, decision, None, run_id=run_id)
+
+    def _forward(
+        self,
+        tool_name: str,
+        arguments: dict,
+        status: str,
+        decision: dict,
+        controls_active: dict[str, bool] | None,
+        **audit_extra: Any,
+    ) -> dict[str, Any]:
+        """Forward an allowed call, check its output schema, and wrap any failure."""
         try:
             result = self._forward_call(tool_name, arguments)
 
@@ -266,17 +332,19 @@ class MorpheusProxy:
                     self._logger.log("output_schema_warning", {
                         "tool": tool_name,
                         "reason": output_validation.reason,
+                        **audit_extra,
                     })
 
             self._logger.log("tool_call_forwarded", {
                 "tool": tool_name,
-                "status": decision.status,
+                "status": status,
                 "success": True,
                 "transport": self._transport.name,
+                **audit_extra,
             })
             return {
-                "status": decision.status,
-                "decision": decision.to_dict(),
+                "status": status,
+                "decision": decision,
                 "result": result,
             }
         except Exception as e:
@@ -284,10 +352,11 @@ class MorpheusProxy:
                 "tool": tool_name,
                 "error": str(e),
                 "transport": self._transport.name,
+                **audit_extra,
             })
             return {
                 "status": "error",
-                "decision": decision.to_dict(),
+                "decision": decision,
                 "result": {
                     "content": [{"type": "text", "text": f"Error: {e}"}],
                     "isError": True,
@@ -305,6 +374,10 @@ class MorpheusProxy:
     @property
     def policy_checker(self) -> PolicyChecker:
         return self._policy_checker
+
+    @property
+    def run_grants(self) -> RunGrants | None:
+        return self._run_grants
 
     @property
     def real_server_url(self) -> str:

@@ -100,6 +100,35 @@ def _build(grant: TaskAuthority | None = None, **gate_kwargs):
     return proxy, transport, gate
 
 
+def _rest_client(proxy_key: str, admin_key: str):
+    """Point http_proxy's REST app at a fresh Level-0 proxy under the given keys.
+
+    Returns (client, restore). Callers must call restore() in a finally.
+    """
+    from fastapi.testclient import TestClient
+    from proxy import http_proxy
+
+    names = ("PROXY_API_KEY", "PROXY_ADMIN_KEY", "_proxy",
+             "_task_authority_gate", "_validated_intent", "_control_manager")
+    saved = {n: getattr(http_proxy, n, None) for n in names}
+    proxy, _, gate = _build(None)
+    http_proxy.PROXY_API_KEY = proxy_key
+    http_proxy.PROXY_ADMIN_KEY = admin_key
+    http_proxy._proxy = proxy
+    http_proxy._task_authority_gate = gate
+    http_proxy._validated_intent = None
+    http_proxy._control_manager = None
+
+    def restore() -> None:
+        for n, v in saved.items():
+            setattr(http_proxy, n, v)
+
+    return TestClient(http_proxy.app), restore
+
+
+_WIDEN_GRANT = {"task": "anything", "allowed": ["*"]}
+
+
 # Control 1 is assumed dead in every test below.
 _CONTROLS_ALL_OFF = {
     "input_validation": False,
@@ -343,7 +372,96 @@ def register(run_fn=run):
         # the event's own field (see audit/logger.py).
         assert event["policy_applied"] == "level_0:task_authority:capability_not_delegated"
 
-    run_fn("17.1", "compromised agent calls read_secrets → BLOCKED, nothing executed", test_17_1)
+    # ── Control plane: the agent's key cannot rewrite its own grant ──
+
+    def test_17_17():
+        """The agent key cannot grant authority; only the operator key can."""
+        client, restore = _rest_client("agent-k", "op-k")
+        try:
+            r = client.post("/proxy/task-authority", json=_WIDEN_GRANT,
+                            headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 401, (r.status_code, r.text)
+            after = client.get("/proxy/task-authority",
+                               headers={"X-Proxy-Key": "agent-k"}).json()
+            assert after["authority"] is None, after
+
+            r = client.post("/proxy/task-authority", json=_WIDEN_GRANT,
+                            headers={"Authorization": "Bearer op-k"})
+            assert r.status_code == 200, (r.status_code, r.text)
+            r = client.delete("/proxy/task-authority",
+                              headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 401, (r.status_code, r.text)
+        finally:
+            restore()
+
+    def test_17_18():
+        """A keyed proxy with no operator key has no control plane (fail closed)."""
+        client, restore = _rest_client("agent-k", "")
+        try:
+            r = client.post("/proxy/task-authority", json=_WIDEN_GRANT,
+                            headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 403, (r.status_code, r.text)
+            assert "MORPHEUS_ADMIN_KEY" in r.json()["detail"]
+        finally:
+            restore()
+
+    def test_17_19():
+        """With no keys configured (dev mode) the grant endpoint stays open."""
+        client, restore = _rest_client("", "")
+        try:
+            r = client.post("/proxy/task-authority", json=_WIDEN_GRANT)
+            assert r.status_code == 200, (r.status_code, r.text)
+        finally:
+            restore()
+
+    def test_17_20():
+        """The agent key cannot rewrite the intent Level 2 judges it against."""
+        client, restore = _rest_client("agent-k", "op-k")
+        try:
+            r = client.post("/proxy/intent", json={"intent": {"action": "anything"}},
+                            headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 401, (r.status_code, r.text)
+            r = client.post("/proxy/intent", json={"intent": {"action": "review"}},
+                            headers={"X-Proxy-Key": "op-k"})
+            assert r.status_code == 200, (r.status_code, r.text)
+        finally:
+            restore()
+
+    def test_17_21():
+        """The agent key cannot switch controls off per call; a plain call still works."""
+        client, restore = _rest_client("agent-k", "op-k")
+        try:
+            off = {"action_validation": False, "coherence_check": False}
+            r = client.post("/proxy/call",
+                            json={"tool": "read_pr", "params": {}, "controls_active": off},
+                            headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 401, (r.status_code, r.text)
+            r = client.post("/proxy/call", json={"tool": "read_pr", "params": {}},
+                            headers={"X-Proxy-Key": "agent-k"})
+            assert r.status_code == 200, (r.status_code, r.text)
+        finally:
+            restore()
+
+    def test_17_22():
+        """The operator key reads what the agent key reads; no key still reads nothing."""
+        client, restore = _rest_client("agent-k", "op-k")
+        try:
+            for path in ("/proxy/audit", "/proxy/task-authority", "/proxy/status"):
+                r = client.get(path, headers={"X-Proxy-Key": "op-k"})
+                assert r.status_code == 200, (path, r.status_code, r.text)
+                r = client.get(path)
+                assert r.status_code == 401, (path, r.status_code, r.text)
+        finally:
+            restore()
+        # An unset operator key must not turn an empty header into a credential.
+        client, restore = _rest_client("agent-k", "")
+        try:
+            r = client.get("/proxy/audit", headers={"X-Proxy-Key": ""})
+            assert r.status_code == 401, (r.status_code, r.text)
+        finally:
+            restore()
+
+    run_fn("17.1","compromised agent calls read_secrets → BLOCKED, nothing executed", test_17_1)
     run_fn("17.2", "counterfactual: without Level 0 the same call executes", test_17_2)
     run_fn("17.3", "delegated call still succeeds", test_17_3)
     run_fn("17.4", "explicitly denied capability → BLOCKED", test_17_4)
@@ -359,4 +477,9 @@ def register(run_fn=run):
     run_fn("17.14", "malformed capability map fails at startup", test_17_14)
     run_fn("17.15", "Level 0 active but ungranted → closed", test_17_15)
     run_fn("17.16", "block is fully explainable from the audit trail", test_17_16)
-
+    run_fn("17.17", "agent key cannot grant or revoke task authority; operator key can", test_17_17)
+    run_fn("17.18", "agent key set without operator key → control plane closed (403)", test_17_18)
+    run_fn("17.19", "no keys configured → grant endpoint open (dev mode)", test_17_19)
+    run_fn("17.20", "agent key cannot rewrite the validated intent", test_17_20)
+    run_fn("17.21", "agent key cannot override controls_active; plain call allowed", test_17_21)
+    run_fn("17.22", "operator key passes the agent-level reads (audit, grant, status)", test_17_22)

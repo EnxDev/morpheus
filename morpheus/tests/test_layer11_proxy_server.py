@@ -176,6 +176,26 @@ def _test_11_14(url):
     assert "tools_changed_listener_failed" in events
 
 
+@_with_mock_server
+def _test_11_15(url):
+    """The stdio bridge starts against a real server and lists its tools over MCP."""
+    import asyncio
+    from fastmcp import Client
+    from proxy.mcp_bridge import _build_bridge
+
+    mcp, proxy, _ = _build_bridge(url)
+    assert proxy.tool_count == 4
+
+    async def names():
+        async with Client(mcp) as c:
+            return {t.name for t in await c.list_tools()}
+
+    listed = asyncio.run(names())
+    proxied = {t["name"] for t in proxy.get_proxied_tools()}
+    management = {"set_validated_intent", "get_proxy_status", "get_proxy_audit"}
+    assert listed == proxied | management, listed
+
+
 def register(run_fn=run):
     section("Layer 11 — MCP Proxy: Server + Discovery")
 
@@ -193,3 +213,4 @@ def register(run_fn=run):
     run_fn("11.12", "Response size guard: warns at 80% threshold", _test_11_12)
     run_fn("11.13", "add_tools_changed_listener: callback fires on re-discovery", _test_11_13)
     run_fn("11.14", "add_tools_changed_listener: listener exception caught + audited", _test_11_14)
+    run_fn("11.15", "MCP Bridge: starts against a live server and lists proxied + management tools", _test_11_15)

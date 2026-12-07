@@ -7,15 +7,20 @@ Morpheus is a runtime authorization layer for AI agents whose goal is
 
 > **Implementation status.** Control 2 Level 0 delivers this on the
 > **HTTP proxy** (`proxy/http_proxy.py`), and is **opt-in**: start with
-> `--capability-map` to activate it, then grant authority via
-> `POST /proxy/task-authority`. Without a capability map there is no
-> Level 0 and behavior is unchanged from before the layer landed.
+> `--capability-map` to activate it. On `/mcp/` the orchestrator issues
+> one grant per run with `POST /proxy/runs`, each run authenticates with
+> its own bearer token, and that grant is the only check. On REST
+> `/proxy/call`, one process-wide grant from `POST /proxy/task-authority`
+> applies to every caller, followed by Levels 1 and 2. Without a
+> capability map there is no Level 0 and behavior is unchanged from
+> before the layer landed.
 >
 > Not yet wired: `proxy/mcp_bridge.py` (stdio) and `mcp_server.py` both
 > still construct a bare `PolicyChecker()`, so the stdio surfaces
-> enforce Levels 1 and 2 only. Authority is also process-global rather
-> than per-session — see `_validated_intent` in `http_proxy.py` for the
-> same limitation on the intent side (test 11c G.2 documents it).
+> enforce Levels 1 and 2 only. The validated intent is process-global
+> (`_validated_intent` in `http_proxy.py`, test 11c G.2). Run grants
+> live in proxy memory, so a restart drops them and replicas do not
+> share them.
 
 **Problem being solved:**
 Users delegate tasks, not their entire authority. An agent acting on
@@ -114,6 +119,10 @@ LLM -> tools/call morpheus/[tool_name]
 
 The proxy is transparent to the model — it sees the same tool names and schemas.
 
+On `/mcp/` with a capability map the diagram collapses to one step: the
+calling run's grant decides, and Levels 1 and 2 never run. See
+`RunGrants` under Level 0 below.
+
 **Level 0 is the delegation boundary.** It runs first and is NOT subject
 to the `action_validation` toggle. Levels 1 and 2 are heuristics about
 how dangerous an operation *looks* and an operator may disable them;
@@ -122,7 +131,14 @@ toggle should let an agent exercise authority it was never granted.
 
 Order matters. Level 1 classifies risk from the tool's name, so a tool
 named `read_secrets` matches `read_*` → `low` → auto-approved. Level 0
-blocks it anyway when `secrets.read` was not delegated. Putting the
+blocks it anyway when `secrets.read` was not delegated.
+
+The converse holds too. When Level 0 returns `capability_delegated`,
+Level 1's *default* confirmation rule (high and unknown risk) does not
+re-block the call, because the name-inferred default would otherwise
+override what the operator granted. To make a delegated capability ask
+first, put it in the grant's `requires_confirmation`. Operator-added
+`PolicyRule`s, rate limits, role blocks and Level 2 still apply. Putting the
 authority check behind risk classification would never run for exactly
 the reads that matter most.
 
@@ -369,14 +385,19 @@ PolicyChecker(task_authority_gate=TaskAuthorityGate(registry, authority))
 ```
 
 In deployment: `--capability-map <file>` activates it, then grant over
-REST. The grant endpoints are **never MCP tools** — the MCP endpoint is
+REST. The single grant below governs REST `/proxy/call` only. `/mcp/`
+uses per-run grants (`RunGrants`, below). The grant endpoints are **never MCP tools** — the MCP endpoint is
 what the agent speaks to, and an agent that can grant itself authority
-defeats the layer. Test 17.11 fails the build if one ever leaks.
+defeats the layer. Test 17.11 fails the build if one ever leaks. For the
+same reason the grant takes the operator key (`MORPHEUS_ADMIN_KEY`), not
+the agent's `MORPHEUS_PROXY_KEY`: the agent holds its key in its MCP
+config, and with one shared key it could POST its own grant.
 
 ```bash
 python proxy/http_proxy.py --real-server … --capability-map ./caps.json
 
-curl -X POST localhost:5020/proxy/task-authority -d '{
+curl -X POST localhost:5020/proxy/task-authority \
+  -H "X-Proxy-Key: $MORPHEUS_ADMIN_KEY" -d '{
   "task": "code_review", "allowed": ["pr.read", "repo.read"],
   "denied": ["deploy.*"], "ttl_seconds": 900 }'
 ```
@@ -392,6 +413,33 @@ anti-pattern below.
 Backwards compatibility lives one level up: a `PolicyChecker` with no
 gate has no Level 0 at all and behaves exactly as it did before this
 layer existed — `level_0_result` is `None`.
+
+**`RunGrants`** — per-run Level 0 for `/mcp/`, the default path for
+unattended agents. The orchestrator calls `POST /proxy/runs` with the
+operator key and gets a `run_id` and a bearer token. `ttl_seconds` is
+required. The proxy stores only the token's SHA-256 digest.
+
+Invariants a change here must keep:
+
+- The run identity comes only from the verified token.
+  `RunTokenVerifier` (in `proxy/upstream.py`) maps the token to an
+  `AccessToken` whose `client_id` is the `run_id`, and the tool handler
+  reads it with `get_access_token()`. A `run_id` in tool arguments is
+  data, never authority.
+- The grant is the whole decision. `MorpheusProxy.call_tool_for_run`
+  never consults Level 1, Level 2, the validated intent, the controls,
+  or the LLM. After forwarding it runs the warning-only output-schema
+  check, which never blocks. Test 18.12 fails if Level 1 or Level 2
+  re-enters the decision.
+- Anything other than `capability_delegated` denies, including
+  `capability_requires_confirmation`. An unattended run has nobody to
+  confirm.
+- Revocation and expiry come before capability resolution, so an
+  expired grant reports `task_authority_expired`, not a capability
+  reason.
+
+The MCP management tools are not registered in this mode, because they
+would bypass the grant. Operators read `/proxy/audit` over REST.
 
 ### Level 1 — Deterministic
 

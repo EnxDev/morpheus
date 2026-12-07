@@ -36,7 +36,7 @@ npm run dev
 ```bash
 cd morpheus
 
-# Full test suite (313 tests across 17 layers)
+# Full test suite (351 tests across 18 layers)
 python tests/run_all_tests.py
 
 # E2E mock tests only (no LLM needed)

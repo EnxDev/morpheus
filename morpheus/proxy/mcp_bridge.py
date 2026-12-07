@@ -67,7 +67,7 @@ def _build_bridge(real_server_url: str) -> tuple[FastMCP, MorpheusProxy, Control
 
     # Connect to real server and discover tools
     proxy = MorpheusProxy(
-        real_server_url=real_server_url,
+        real_server_or_transport=real_server_url,
         policy_checker=policy_checker,
         logger=logger,
     )

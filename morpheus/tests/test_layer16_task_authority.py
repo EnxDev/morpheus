@@ -23,7 +23,7 @@ from policies.task_authority import (
     TaskAuthority,
     TaskAuthorityGate,
 )
-from proxy.policy_checker import PolicyChecker
+from proxy.policy_checker import PolicyChecker, PolicyRule, classify_risk
 
 
 # ── Shared fixtures ─────────────────────────────────────────────────────────
@@ -49,6 +49,26 @@ def _code_review_authority(**overrides) -> TaskAuthority:
     )
     kwargs.update(overrides)
     return TaskAuthority(**kwargs)
+
+
+def _merge_checker(**checker_kwargs) -> PolicyChecker:
+    """Checker whose grant delegates pr.merge and branch.delete explicitly."""
+    reg = CapabilityRegistry()
+    reg.register(CapabilityMapping("merge_pull_request", "pr.merge"))
+    reg.register(CapabilityMapping("delete_branch", "branch.delete"))
+    reg.register(CapabilityMapping("post_comment", "comments.write"))
+    authority = TaskAuthority(
+        task="ship_pr",
+        principal="u-1",
+        allowed=["pr.merge", "branch.delete"],
+        requires_confirmation=["comments.write"],
+    )
+    return PolicyChecker(task_authority_gate=TaskAuthorityGate(reg, authority),
+                         **checker_kwargs)
+
+
+_ALL_CONTROLS_ON = {"input_validation": True, "action_validation": True,
+                    "coherence_check": True}
 
 
 def register(run_fn=run):
@@ -492,6 +512,45 @@ def register(run_fn=run):
     run_fn("16.1", "Registry: exact tool name → capability", test_16_1)
     run_fn("16.2", "Registry: unregistered tool → None (fail closed)", test_16_2)
     run_fn("16.3", "Registry: fnmatch pattern maps a tool family", test_16_3)
+    # ── Level 1 name heuristics vs an explicit Level 0 grant ─────────
+
+    def test_16_47():
+        assert classify_risk("merge_pull_request") == "unknown"
+        d = _merge_checker().check_action("merge_pull_request", {},
+                                          controls_active=_ALL_CONTROLS_ON)
+        assert d.status != "blocked", d.reason
+        assert d.level_1_result.status == "passed_to_level_2", d.level_1_result
+
+    def test_16_48():
+        assert classify_risk("delete_branch") == "high"
+        d = _merge_checker().check_action("delete_branch", {},
+                                          controls_active=_ALL_CONTROLS_ON)
+        assert d.status != "blocked", d.reason
+        assert d.level_1_result.status == "passed_to_level_2", d.level_1_result
+
+    def test_16_49():
+        d = PolicyChecker().check_action("merge_pull_request", {},
+                                         controls_active=_ALL_CONTROLS_ON)
+        assert d.status == "blocked", d.reason
+        assert d.policy_applied.endswith("requires_confirmation"), d.policy_applied
+
+    def test_16_50():
+        checker = _merge_checker(custom_rules=[
+            PolicyRule(tool_pattern="merge_*", requires_confirmation=True),
+        ])
+        d = checker.check_action("merge_pull_request", {},
+                                 controls_active=_ALL_CONTROLS_ON)
+        assert d.status == "blocked", d.reason
+        assert d.level_0_result["verdict"] == ALLOWED
+        assert d.policy_applied.endswith("requires_confirmation"), d.policy_applied
+
+    def test_16_51():
+        d = _merge_checker().check_action("post_comment", {"body": "x"},
+                                          controls_active=_ALL_CONTROLS_ON)
+        assert d.status == "blocked", d.reason
+        assert "capability_requires_confirmation" in d.reason
+        assert d.level_1_result is None
+
     run_fn("16.4", "Registry: resource extracted from arguments", test_16_4)
     run_fn("16.5", "Registry: missing resource arg → None, not partial string", test_16_5)
     run_fn("16.6", "Registry: exact name wins over pattern", test_16_6)
@@ -535,3 +594,164 @@ def register(run_fn=run):
     run_fn("16.44", "Registry: 3-way tie, disagreement beyond the first pair → None", test_16_44)
     run_fn("16.45", "Gate: 3-way tie cannot launder a denied capability", test_16_45)
     run_fn("16.46", "Registry: lower-specificity disagreement still resolves", test_16_46)
+    run_fn("16.47", "PolicyChecker: delegated unknown-risk tool is not blocked by L1 name heuristics", test_16_47)
+    run_fn("16.48", "PolicyChecker: delegated high-risk tool is not blocked by L1 name heuristics", test_16_48)
+    run_fn("16.49", "PolicyChecker: without a gate, unknown-risk still requires confirmation", test_16_49)
+    run_fn("16.50", "PolicyChecker: an operator rule's requires_confirmation still blocks a delegated tool", test_16_50)
+    run_fn("16.51", "PolicyChecker: grant's requires_confirmation still blocks at Level 0", test_16_51)
+
+    # ── Per-run grants (RunGrants) ────────────────────────────────────
+
+    from policies.task_authority import RETENTION_SECONDS, RunGrants
+
+    class _Clock:
+        def __init__(self, t: float = 1000.0) -> None:
+            self.t = t
+
+        def __call__(self) -> float:
+            return self.t
+
+    def _repo_registry() -> CapabilityRegistry:
+        return CapabilityRegistry.from_config([
+            {"tool": "read_file", "capability": "repo.read",
+             "resource_template": "repo:{repo}", "resource_args": ["repo"]},
+            {"tool": "post_comment", "capability": "pr.comment"},
+        ])
+
+    def _grants(clock=None) -> RunGrants:
+        return RunGrants(_repo_registry(), clock=clock or _Clock())
+
+    def _issue(grants: RunGrants, **overrides):
+        data = {"task": "review", "allowed": ["repo.read"],
+                "resources": ["repo:acme/api"], "ttl_seconds": 60}
+        data.update(overrides)
+        return grants.issue(data)
+
+    def test_16_52():
+        grants = _grants()
+        grant, token = _issue(grants)
+        assert grants.authenticate(token) == grant.run_id
+        serialized = repr(grant.to_dict())
+        assert token not in serialized
+        assert token.split(".", 1)[1] not in serialized
+        assert grant.token_digest not in serialized
+        assert grant.to_dict()["run_id"] == grant.run_id
+        assert grant.to_dict()["expires_at"] == 1060.0
+        listed = repr([g.to_dict() for g in grants.list()])
+        assert token.split(".", 1)[1] not in listed
+
+    def test_16_53():
+        grants = _grants()
+        grant, token = _issue(grants)
+        wrong_secret = token.rsplit(".", 1)[0] + ".not-the-secret"
+        other_grants = _grants()
+        _, foreign = _issue(other_grants)
+        for bad in (wrong_secret, "", "garbage", "mrt_", "mrt_.x",
+                    f"mrt_{grant.run_id}", "mrt_run_0000000000000000.x",
+                    foreign, token.replace("mrt_", "xrt_", 1)):
+            assert grants.authenticate(bad) is None, bad
+
+    def test_16_54():
+        grants = _grants()
+        for ttl in (None, 0, -5, float("nan"), float("inf")):
+            data = {"task": "t", "allowed": ["repo.read"]}
+            if ttl is not None:
+                data["ttl_seconds"] = ttl
+            try:
+                grants.issue(data)
+                assert False, f"expected ValueError for ttl={ttl!r}"
+            except ValueError:
+                pass
+        assert grants.list() == []
+
+    def test_16_55():
+        grants = _grants()
+        grant, _ = _issue(grants, expires_at=10**12, run_id="run_chosen")
+        assert grant.run_id != "run_chosen"
+        assert grant.authority.expires_at == 1060.0
+
+    def test_16_56():
+        clock = _Clock()
+        grants = _grants(clock)
+        grant, _ = _issue(grants)
+        d = grants.check(grant.run_id, "read_file", {"repo": "acme/api"})
+        assert (d.verdict, d.reason) == (ALLOWED, "capability_delegated")
+        assert (d.task, d.capability, d.resource) == ("review", "repo.read", "repo:acme/api")
+        d = grants.check(grant.run_id, "read_file", {"repo": "acme/web"})
+        assert (d.verdict, d.reason) == (DENIED, "resource_not_in_scope")
+        assert grants.check(None, "read_file", {"repo": "acme/api"}).reason == "no_run_credential"
+        assert grants.check("run_unknown", "read_file", {"repo": "acme/api"}).reason == "run_not_found"
+
+    def test_16_57():
+        clock = _Clock()
+        grants = _grants(clock)
+        grant, _ = _issue(grants)
+        clock.t = 1060.0
+        expired = grants.check(grant.run_id, "unmapped_tool", {})
+        assert (expired.verdict, expired.reason) == (DENIED, "task_authority_expired")
+        assert expired.task == "review"
+        grants.revoke(grant.run_id)
+        revoked = grants.check(grant.run_id, "read_file", {"repo": "acme/api"})
+        assert (revoked.verdict, revoked.reason) == (DENIED, "run_grant_revoked")
+
+    def test_16_58():
+        clock = _Clock()
+        grants = _grants(clock)
+        grant, _ = _issue(grants)
+        d = grants.check(grant.run_id, "unmapped_tool", {})
+        assert (d.verdict, d.reason) == (DENIED, "capability_not_registered")
+        assert d.task == "review"
+
+    def test_16_59():
+        grants = _grants()
+        grant, _ = _issue(grants, allowed=[], requires_confirmation=["pr.comment"],
+                          resources=[])
+        d = grants.check(grant.run_id, "post_comment", {})
+        assert (d.verdict, d.reason) == (DENIED, "capability_requires_confirmation")
+
+    def test_16_60():
+        clock = _Clock()
+        grants = _grants(clock)
+        grant, token = _issue(grants)
+        clock.t = 1010.0
+        first = grants.revoke(grant.run_id)
+        clock.t = 1020.0
+        second = grants.revoke(grant.run_id)
+        assert first.revoked_at == 1010.0 and second.revoked_at == 1010.0
+        assert grants.revoke("run_unknown") is None
+        # Revoked but retained: still authenticates, so calls get a reason code.
+        assert grants.authenticate(token) == grant.run_id
+
+    def test_16_61():
+        clock = _Clock()
+        grants = _grants(clock)
+        old, old_token = _issue(grants)
+        clock.t = 1060.0 + RETENTION_SECONDS - 1
+        _issue(grants)
+        assert grants.authenticate(old_token) == old.run_id
+        clock.t = 1060.0 + RETENTION_SECONDS
+        fresh, fresh_token = _issue(grants)
+        assert grants.authenticate(old_token) is None
+        assert grants.check(old.run_id, "read_file", {"repo": "acme/api"}).reason == "run_not_found"
+        assert grants.authenticate(fresh_token) == fresh.run_id
+
+    def test_16_62():
+        grants = _grants()
+        a, _ = _issue(grants, resources=["repo:acme/api"])
+        b, _ = _issue(grants, resources=["repo:acme/web"])
+        grants.revoke(a.run_id)
+        assert grants.check(b.run_id, "read_file", {"repo": "acme/web"}).verdict == ALLOWED
+        assert grants.check(a.run_id, "read_file", {"repo": "acme/api"}).reason == "run_grant_revoked"
+        assert grants.check(b.run_id, "read_file", {"repo": "acme/api"}).reason == "resource_not_in_scope"
+
+    run_fn("16.52", "RunGrants: the token is returned once and never appears in a grant's serialized form", test_16_52)
+    run_fn("16.53", "RunGrants: a wrong secret, malformed, unknown or foreign token does not authenticate", test_16_53)
+    run_fn("16.54", "RunGrants: a missing, non-positive or non-finite ttl_seconds raises and issues nothing", test_16_54)
+    run_fn("16.55", "RunGrants: caller-supplied run_id and expires_at are ignored", test_16_55)
+    run_fn("16.56", "RunGrants: check allows in scope, denies out of scope, and names missing credential or run", test_16_56)
+    run_fn("16.57", "RunGrants: revoked beats expired, and expired beats capability resolution", test_16_57)
+    run_fn("16.58", "RunGrants: an unmapped tool on a live grant is capability_not_registered", test_16_58)
+    run_fn("16.59", "RunGrants: requires_confirmation denies on an unattended run", test_16_59)
+    run_fn("16.60", "RunGrants: revoke is idempotent, keeps the first revoked_at, and None for unknown runs", test_16_60)
+    run_fn("16.61", "RunGrants: a grant past retention is swept on the next issue and its token stops authenticating", test_16_61)
+    run_fn("16.62", "RunGrants: revoking one run leaves every other run's grant untouched", test_16_62)

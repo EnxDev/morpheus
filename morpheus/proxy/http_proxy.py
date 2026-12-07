@@ -4,10 +4,16 @@ Allows any HTTP client (demo apps, LangChain, n8n, Superset, etc.)
 to route tool calls through Morpheus Control 2 without MCP stdio.
 
 Endpoints:
-    POST /proxy/call     — call a tool through the proxy
-    GET  /proxy/tools    — list discovered tools
-    GET  /proxy/status   — proxy health + tool count
-    POST /proxy/intent   — set the validated intent for coherence checks
+    POST   /proxy/call            — call a tool through the proxy (REST, Control 2)
+    GET    /proxy/tools           — list discovered tools
+    GET    /proxy/status          — proxy health + tool count
+    POST   /proxy/intent          — set the validated intent for coherence checks
+    POST   /proxy/task-authority  — grant Level 0 authority for REST /proxy/call
+    POST   /proxy/runs            — issue a per-run grant and its /mcp/ bearer token
+    GET    /proxy/runs            — list run grants (never their tokens)
+    DELETE /proxy/runs/{run_id}   — revoke a run
+    GET    /proxy/audit           — audit trail
+    /mcp/                         — native MCP; with --capability-map, needs a run token
 
 Run:
     cd morpheus
@@ -46,6 +52,7 @@ from audit.logger import AuditLogger
 from controls import ControlManager
 from policies.task_authority import (
     CapabilityRegistry,
+    RunGrants,
     TaskAuthority,
     TaskAuthorityGate,
 )
@@ -65,6 +72,9 @@ from proxy.upstream import ProxyKeyAuthMiddleware, UpstreamMcp
 # ── Config ───────────────────────────────────────────────────────────────────
 
 PROXY_API_KEY = os.environ.get("MORPHEUS_PROXY_KEY", "")
+# Operator-only: the agent holds PROXY_API_KEY, so it must not also hold the
+# key that rewrites its grant, its intent, or its controls.
+PROXY_ADMIN_KEY = os.environ.get("MORPHEUS_ADMIN_KEY", "")
 MAX_RESPONSE_CHARS = 100_000
 
 
@@ -75,6 +85,7 @@ _control_manager: ControlManager | None = None
 _validated_intent: dict | None = None
 _upstream_mcp: UpstreamMcp | None = None
 _task_authority_gate: TaskAuthorityGate | None = None
+_run_grants: RunGrants | None = None
 
 
 def _get_validated_intent() -> dict | None:
@@ -110,6 +121,11 @@ class TaskAuthorityRequest(BaseModel):
     resources: list[str] = Field(default_factory=list)
     ttl_seconds: float | None = None
 
+class RunGrantRequest(TaskAuthorityRequest):
+    """A per-run grant. Unlike a task grant it must expire."""
+
+    ttl_seconds: float = Field(gt=0)
+
 class ToolCallResponse(BaseModel):
     status: str  # approved, blocked, bypassed, error
     result: dict | None = None
@@ -132,13 +148,31 @@ app.add_middleware(
 
 # ── Auth middleware ──────────────────────────────────────────────────────────
 
+def _presented_key(request: Request) -> str:
+    return request.headers.get("X-Proxy-Key") or request.headers.get("Authorization", "").removeprefix("Bearer ")
+
+
 def _check_auth(request: Request) -> None:
-    """Validate API key if configured."""
+    """Validate API key if configured. The operator key outranks the agent's, so it passes too."""
     if not PROXY_API_KEY:
         return  # No key configured — open access (dev mode)
-    key = request.headers.get("X-Proxy-Key") or request.headers.get("Authorization", "").removeprefix("Bearer ")
-    if key != PROXY_API_KEY:
+    key = _presented_key(request)
+    if key != PROXY_API_KEY and not (PROXY_ADMIN_KEY and key == PROXY_ADMIN_KEY):
         raise HTTPException(status_code=401, detail="Invalid or missing proxy API key")
+
+
+def _check_admin_auth(request: Request) -> None:
+    """Gate the operator control plane. Open only when no key is configured at all."""
+    if not PROXY_API_KEY and not PROXY_ADMIN_KEY:
+        return  # dev mode, as the startup banner advertises
+    if not PROXY_ADMIN_KEY:
+        # Fail closed: the agent's key must never double as the operator's.
+        raise HTTPException(
+            status_code=403,
+            detail="Control plane disabled: set MORPHEUS_ADMIN_KEY to enable it",
+        )
+    if _presented_key(request) != PROXY_ADMIN_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing admin key")
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -161,6 +195,8 @@ async def proxy_call(req: ToolCallRequest, request: Request):
     Level 0 above.
     """
     _check_auth(request)
+    if req.controls_active is not None:
+        _check_admin_auth(request)
 
     if _proxy is None:
         raise HTTPException(status_code=503, detail="Proxy not initialized")
@@ -234,7 +270,7 @@ async def proxy_set_intent(req: IntentSetRequest, request: Request):
     Call this after Control 1 has validated the user's intent,
     before calling /proxy/call.
     """
-    _check_auth(request)
+    _check_admin_auth(request)
     global _validated_intent
     _validated_intent = req.intent
     _proxy.logger.log("proxy_intent_set", {"intent_fields": list(req.intent.keys())})
@@ -256,7 +292,7 @@ async def proxy_set_intent(req: IntentSetRequest, request: Request):
 @app.post("/proxy/task-authority")
 async def proxy_set_task_authority(req: TaskAuthorityRequest, request: Request):
     """Grant task authority for the current task. Replaces any prior grant."""
-    _check_auth(request)
+    _check_admin_auth(request)
     if _task_authority_gate is None:
         raise HTTPException(
             status_code=409,
@@ -275,7 +311,7 @@ async def proxy_set_task_authority(req: TaskAuthorityRequest, request: Request):
 @app.delete("/proxy/task-authority")
 async def proxy_revoke_task_authority(request: Request):
     """Revoke the active grant. The gate closes — every call now denies."""
-    _check_auth(request)
+    _check_admin_auth(request)
     if _task_authority_gate is None:
         raise HTTPException(status_code=409, detail="Level 0 is not active")
     _task_authority_gate.set_authority(None)
@@ -295,6 +331,58 @@ async def proxy_get_task_authority(request: Request):
         "capabilities": _task_authority_gate.registry.capabilities,
         "authority": authority.to_dict() if authority else None,
     }
+
+
+# ── Per-run grants (the /mcp/ authority) ─────────────────────────────────────
+#
+# REST-only and operator-keyed for the same reason as task authority: a
+# run must never be able to mint or widen its own grant.
+
+def _require_run_grants() -> RunGrants:
+    if _run_grants is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Run grants are not active. Start the proxy with "
+                "--capability-map to enable per-run grants on /mcp/."
+            ),
+        )
+    return _run_grants
+
+
+@app.post("/proxy/runs", status_code=201)
+async def proxy_issue_run(req: RunGrantRequest, request: Request):
+    """Issue one run's grant. The token is returned here and never again."""
+    _check_admin_auth(request)
+    grants = _require_run_grants()
+    try:
+        grant, token = grants.issue(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    _proxy.logger.log("run_grant_issued", grant.to_dict())
+    return {
+        "run_id": grant.run_id,
+        "token": token,
+        "expires_at": grant.authority.expires_at,
+        "grant": grant.to_dict(),
+    }
+
+
+@app.get("/proxy/runs")
+async def proxy_list_runs(request: Request):
+    _check_admin_auth(request)
+    return {"runs": [g.to_dict() for g in _require_run_grants().list()]}
+
+
+@app.delete("/proxy/runs/{run_id}")
+async def proxy_revoke_run(run_id: str, request: Request):
+    """Revoke a run. Idempotent; its calls now deny with run_grant_revoked."""
+    _check_admin_auth(request)
+    grant = _require_run_grants().revoke(run_id)
+    if grant is None:
+        raise HTTPException(status_code=404, detail=f"Unknown run {run_id!r}")
+    _proxy.logger.log("run_grant_revoked", grant.to_dict())
+    return {"status": "ok", "grant": grant.to_dict()}
 
 
 @app.get("/proxy/audit")
@@ -366,7 +454,7 @@ def init_proxy(
     threading is mandatory — without it the first MCP request fails
     with "Task group is not initialized".
     """
-    global _proxy, _control_manager, _upstream_mcp, _task_authority_gate
+    global _proxy, _control_manager, _upstream_mcp, _task_authority_gate, _run_grants
 
     logger = AuditLogger()
     _control_manager = ControlManager(logger=logger)
@@ -377,16 +465,19 @@ def init_proxy(
         "server_url": real_server_url,
     })
 
-    # ── Control 2 Level 0 ────────────────────────────────────────────
+    # ── Control 2 Level 0 and per-run grants ─────────────────────────
     # Only active when the operator supplies a capability map. Without
     # one there is no way to name what a tool does, so there is nothing
-    # a grant could refer to — the gate stays absent and behavior is
-    # unchanged. With one, the gate starts holding no authority, which
-    # means it denies until POST /proxy/task-authority grants something.
+    # a grant could refer to — both stay absent and behavior is
+    # unchanged. With one, both start empty and deny: the gate governs
+    # REST /proxy/call until POST /proxy/task-authority, and /mcp/
+    # admits only run tokens from POST /proxy/runs.
     _task_authority_gate = None
+    _run_grants = None
     if capability_map_path:
         registry = load_capability_map(capability_map_path)
         _task_authority_gate = TaskAuthorityGate(registry)
+        _run_grants = RunGrants(registry)
         logger.log("task_authority_enabled", {
             "capability_map": capability_map_path,
             "capabilities": registry.capabilities,
@@ -396,6 +487,7 @@ def init_proxy(
         real_server_or_transport=transport,
         policy_checker=PolicyChecker(task_authority_gate=_task_authority_gate),
         logger=logger,
+        run_grants=_run_grants,
     )
 
     # ── Upstream MCP endpoint ────────────────────────────────────────
@@ -427,11 +519,14 @@ def init_proxy(
             yield
     app.router.lifespan_context = _mcp_lifespan
 
-    # ── Mount the auth-wrapped MCP sub-app ───────────────────────────
-    # Wrapped so the same MORPHEUS_PROXY_KEY check that guards REST
-    # also guards /mcp/. Scoped to the mount; REST's per-request
-    # _check_auth helper continues to gate /proxy/* unchanged.
-    app.mount(mcp_path, ProxyKeyAuthMiddleware(_upstream_mcp.asgi_app, PROXY_API_KEY))
+    # ── Mount the MCP sub-app ────────────────────────────────────────
+    # Run mode: FastMCP's run-token verifier is the only auth, so the
+    # shared MORPHEUS_PROXY_KEY is NOT accepted on /mcp/. Otherwise the
+    # proxy-key middleware guards /mcp/ exactly as _check_auth guards REST.
+    if _upstream_mcp.run_mode:
+        app.mount(mcp_path, _upstream_mcp.asgi_app)
+    else:
+        app.mount(mcp_path, ProxyKeyAuthMiddleware(_upstream_mcp.asgi_app, PROXY_API_KEY))
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -480,7 +575,8 @@ def main():
         default=_truthy(os.environ.get("MORPHEUS_NO_ADMIN_MCP_TOOLS", "")),
         help=(
             "Suppress the read-only management MCP tools "
-            "(get_proxy_status, get_proxy_audit). Default: exposed. "
+            "(get_proxy_status, get_proxy_audit). Default: exposed, except "
+            "with --capability-map, where no management tool is registered. "
             "set_validated_intent is gated separately by "
             "--allow-mcp-intent-write and is off by default."
         ),
@@ -490,9 +586,10 @@ def main():
         default=os.environ.get("MORPHEUS_CAPABILITY_MAP", ""),
         help=(
             "Path to a JSON tool→capability map. Supplying one activates "
-            "Control 2 Level 0 (task authority). The gate starts closed: "
-            "every call is denied until a grant arrives via "
-            "POST /proxy/task-authority. Omit to run without Level 0."
+            "per-run grants on /mcp/ (each run needs a token from "
+            "POST /proxy/runs) and Level 0 task authority on REST "
+            "/proxy/call (closed until POST /proxy/task-authority). "
+            "Omit to run without either."
         ),
     )
     parser.add_argument(
@@ -506,6 +603,14 @@ def main():
         ),
     )
     args = parser.parse_args()
+
+    if PROXY_API_KEY and PROXY_API_KEY == PROXY_ADMIN_KEY:
+        print(
+            "Configuration error: MORPHEUS_ADMIN_KEY must differ from "
+            "MORPHEUS_PROXY_KEY, or the agent's key can rewrite its own grant",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     try:
         init_proxy(
@@ -529,14 +634,21 @@ def main():
     print(f"  Transport:   {args.transport}", file=sys.stderr)
     print(f"  Proxy port:  http://localhost:{args.port}", file=sys.stderr)
     print(f"  MCP path:    {args.mcp_path} ({'stateless' if args.mcp_stateless else 'stateful'})", file=sys.stderr)
-    print(f"  Admin tools: {'suppressed' if args.no_admin_mcp_tools else 'exposed'}", file=sys.stderr)
-    if _task_authority_gate is not None:
+    if _run_grants is not None:
+        print("  Admin tools: none (run grants active)", file=sys.stderr)
         print(
-            f"  Level 0:     ACTIVE ({args.capability_map}) — "
-            f"CLOSED until POST /proxy/task-authority",
+            f"  Run grants:  ACTIVE ({args.capability_map}) — /mcp/ needs a "
+            f"per-run token from POST /proxy/runs; the proxy key is not accepted there",
+            file=sys.stderr,
+        )
+        print(
+            "  Level 0:     ACTIVE — /proxy/task-authority governs REST "
+            "/proxy/call only; CLOSED until granted",
             file=sys.stderr,
         )
     else:
+        print(f"  Admin tools: {'suppressed' if args.no_admin_mcp_tools else 'exposed'}", file=sys.stderr)
+        print("  Run grants:  inactive (no --capability-map)", file=sys.stderr)
         print("  Level 0:     inactive (no --capability-map)", file=sys.stderr)
     print(
         f"  MCP intent write: "

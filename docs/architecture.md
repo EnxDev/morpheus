@@ -227,7 +227,7 @@ morpheus/
       fastapi_middleware.py  # ASGI middleware
   mcp_server.py          # MCP tools (stdio transport for desktop/IDE clients)
   tests/
-    run_all_tests.py     # Full test suite (313 tests, 17 layers)
+    run_all_tests.py     # Full test suite (351 tests, 18 layers)
     test_cases.py        # E2E mock tests
     mock_mcp_server.py   # Mock MCP server for proxy testing
 ```

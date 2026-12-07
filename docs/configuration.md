@@ -128,18 +128,33 @@ Each CLI flag has an env-var fallback. The CLI value wins if both are set.
 | `MORPHEUS_REAL_SERVER` | URL string | `http://localhost:5010` | `--real-server` |
 | `MORPHEUS_PROXY_PORT` | integer | `5020` | `--port` |
 | `MORPHEUS_PROXY_KEY` | string | empty (dev mode) | — (auth header value) |
+| `MORPHEUS_ADMIN_KEY` | string | empty | — (operator auth header value) |
 | `MORPHEUS_DOWNSTREAM_TRANSPORT` | `plain_jsonrpc` \| `streamable_http` | `plain_jsonrpc` | `--transport` |
 | `MORPHEUS_MCP_PATH` | path | `/mcp/` | `--mcp-path` |
 | `MORPHEUS_MCP_STATELESS` | truthy (`1`/`true`/`yes`/`on`) | empty (stateful) | `--mcp-stateless` |
 | `MORPHEUS_NO_ADMIN_MCP_TOOLS` | truthy (`1`/`true`/`yes`/`on`) | empty (exposed) | `--no-admin-mcp-tools` |
 
-When `MORPHEUS_PROXY_KEY` is empty, both REST and the upstream `/mcp/`
-endpoint are open (dev mode). When set, both require either
-`X-Proxy-Key: <key>` or `Authorization: Bearer <key>` on every request;
-mismatched keys produce HTTP 401 before the request reaches the proxy
-or the MCP sub-app. Auth parity between the two surfaces is enforced by
-construction — there is no combination where REST and MCP disagree on
-whether the proxy is authenticated.
+When `MORPHEUS_PROXY_KEY` is empty, the REST routes are open (dev mode).
+When set, they require either `X-Proxy-Key: <key>` or
+`Authorization: Bearer <key>` on every request, and a mismatched key gets
+HTTP 401.
+
+`/mcp/` follows the same rule only when the proxy runs without
+`--capability-map`. With a capability map, `/mcp/` accepts only per-run
+bearer tokens from `POST /proxy/runs`, and `MORPHEUS_PROXY_KEY` gets 401
+there. See
+[Run grants for unattended agents](mcp-proxy.md#run-grants-for-unattended-agents).
+
+`MORPHEUS_ADMIN_KEY` is the operator's key. It alone authorizes the
+control-plane writes: `POST`/`DELETE`/`GET /proxy/runs`,
+`POST`/`DELETE /proxy/task-authority`,
+`POST /proxy/intent`, and `/proxy/call` with a `controls_active`
+override. It also passes the agent-level REST checks, so the operator
+can read `/proxy/audit` with it. `/mcp/` never accepts it.
+Give an agent a run token, or `MORPHEUS_PROXY_KEY` when there is no
+capability map, and never the operator key. When
+`MORPHEUS_PROXY_KEY` is set and `MORPHEUS_ADMIN_KEY` is not, those
+writes return 403. Equal keys are a startup error (exit 2).
 
 ### Examples
 
@@ -148,7 +163,7 @@ whether the proxy is authenticated.
 python proxy/http_proxy.py --real-server http://localhost:5010
 
 # Production-style: keyed auth, streamable-HTTP downstream, custom MCP mount path
-MORPHEUS_PROXY_KEY=<secret> \
+MORPHEUS_PROXY_KEY=<agent-secret> MORPHEUS_ADMIN_KEY=<operator-secret> \
   python proxy/http_proxy.py \
   --real-server http://localhost:5008/mcp \
   --transport streamable_http \

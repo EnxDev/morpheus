@@ -556,33 +556,33 @@ def _test_B5_rest_auth_unchanged():
 
 # ── Group C — Tool dispatch through Control 2 ─────────────────────────────
 
-def _client_call_tool(url: str, tool_name: str, arguments_json: str) -> str:
-    """Run a single MCP tools/call against the live endpoint.
+def _client_call_result(url: str, tool_name: str, arguments: dict):
+    """Run a single MCP tools/call with typed arguments; return the CallToolResult.
 
-    Returns the flat text content the proxy emitted for the tool —
-    which after the upstream adapter is one of:
-      - the raw downstream output, on approved
-      - "BLOCKED: ..." on policy block
-      - "[BYPASSED] ..." on a forwarded-with-controls-off call
-      - "ERROR: ..." on transport error
+    ``meta["morpheus"]["status"]`` carries approved / blocked / bypassed /
+    error; denials arrive as ``isError``, not protocol errors.
     """
     import asyncio
-    from fastmcp import Client
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
 
     async def go():
-        async with Client(url) as c:
-            result = await c.call_tool(tool_name, {"arguments_json": arguments_json})
-            content = getattr(result, "content", None) or []
-            for item in content:
-                if getattr(item, "type", None) == "text":
-                    return item.text
-            return str(result)
+        async with streamablehttp_client(url) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await s.call_tool(tool_name, arguments)
 
     loop = asyncio.new_event_loop()
     try:
         return loop.run_until_complete(asyncio.wait_for(go(), timeout=10.0))
     finally:
         loop.close()
+
+
+def _client_call_tool(url: str, tool_name: str, arguments: dict) -> str:
+    """The text content of one tools/call."""
+    result = _client_call_result(url, tool_name, arguments)
+    return "\n".join(c.text for c in result.content if c.type == "text")
 
 
 @_with_live_proxy(expose_admin_tools=False)
@@ -594,13 +594,11 @@ def _test_C1_low_risk_call_routes_through_proxy(fixture):
     shows tool_call_intercepted + policy_decision events for the
     expected tool name.
     """
-    text = _client_call_tool(
-        fixture.mcp_url(),
-        "get_weather",
-        '{"location": "Rome"}',
-    )
+    result = _client_call_result(fixture.mcp_url(), "get_weather", {"location": "Rome"})
+    assert result.isError is False, result
+    assert result.meta["morpheus"]["status"] == "approved", result.meta
     # Mock returns "Mock result for get_weather({'location': 'Rome'})"
-    assert "Mock result for get_weather" in text, text
+    assert "Mock result for get_weather({'location': 'Rome'})" in result.content[0].text
 
     events = fixture.proxy.logger.get_events()
     intercepts = [e for e in events if e.event_type == "tool_call_intercepted"]
@@ -611,24 +609,22 @@ def _test_C1_low_risk_call_routes_through_proxy(fixture):
 
 @_with_live_proxy(expose_admin_tools=False)
 def _test_C2_high_risk_blocked_returns_blocked_text(fixture):
-    """A high-risk tool that L1 blocks surfaces with BLOCKED: prefix.
+    """A high-risk tool that L1 blocks surfaces as an isError tool result.
 
     delete_repo matches the high-risk name pattern, so L1 requires
     confirmation and blocks. The MCP client sees the block reason
     in the tool's text content (per MCP spec, isError on the tool
     response — NOT a JSON-RPC protocol error).
     """
-    text = _client_call_tool(
-        fixture.mcp_url(),
-        "delete_repo",
-        '{"repo_name": "x"}',
-    )
-    assert text.startswith("BLOCKED:"), text
+    result = _client_call_result(fixture.mcp_url(), "delete_repo", {"repo_name": "x"})
+    assert result.isError is True, result
+    assert result.meta["morpheus"]["status"] == "blocked", result.meta
+    assert result.content[0].text.startswith("Denied by Morpheus:"), result.content
 
 
 @_with_live_proxy(expose_admin_tools=True)
 def _test_C3_bypassed_call_marked_bypassed(fixture):
-    """A bypassed call surfaces with [BYPASSED] prefix and is forwarded.
+    """A bypassed call is forwarded and marked bypassed in meta, not in its text.
 
     We exercise the bypass path by setting controls_active via the
     UpstreamMcp's control-manager hook... but the live fixture doesn't
@@ -648,12 +644,10 @@ def _test_C3_bypassed_call_marked_bypassed(fixture):
 
     fixture.upstream._control_manager = _StubControlManager()
 
-    text = _client_call_tool(
-        fixture.mcp_url(),
-        "delete_repo",
-        '{"repo_name": "x"}',
-    )
-    assert text.startswith("[BYPASSED]"), text
+    result = _client_call_result(fixture.mcp_url(), "delete_repo", {"repo_name": "x"})
+    assert result.isError is False, result
+    assert result.meta["morpheus"]["status"] == "bypassed", result.meta
+    assert result.content[0].text.startswith("Mock result for delete_repo"), result.content
 
 
 # ── Group D — Dynamic tool sync ────────────────────────────────────────────
@@ -744,7 +738,7 @@ def _test_D3_inflight_call_survives_unrelated_removal(fixture):
             text = _client_call_tool(
                 fixture.mcp_url(),
                 "get_weather",
-                '{"location": "Rome"}',
+                {"location": "Rome"},
             )
             completed.append(text)
         except Exception as e:
@@ -785,7 +779,7 @@ def _test_G1_three_concurrent_clients(fixture):
             text = _client_call_tool(
                 fixture.mcp_url(),
                 "get_weather",
-                f'{{"location": "city-{idx}"}}',
+                {"location": f"city-{idx}"},
             )
             results.append((idx, text))
         except BaseException as e:
@@ -852,8 +846,8 @@ def register(run_fn=run):
     run_fn("F.2", "expose_admin_tools=False suppresses admin tools in tools/list", _test_F2_admin_tools_suppressed)
     run_fn("F.3", "admin-tools toggle is local to MCP endpoint (REST routes unchanged)", _test_F3_admin_toggle_is_local_to_mcp_endpoint)
     run_fn("C.1", "low-risk MCP call routes through MorpheusProxy.call_tool", _test_C1_low_risk_call_routes_through_proxy)
-    run_fn("C.2", "high-risk MCP call → BLOCKED text in tool response", _test_C2_high_risk_blocked_returns_blocked_text)
-    run_fn("C.3", "bypassed MCP call → [BYPASSED] prefix, still forwarded", _test_C3_bypassed_call_marked_bypassed)
+    run_fn("C.2", "high-risk MCP call → isError tool result with status blocked", _test_C2_high_risk_blocked_returns_blocked_text)
+    run_fn("C.3", "bypassed MCP call → forwarded, status bypassed in meta", _test_C3_bypassed_call_marked_bypassed)
     run_fn("D.1", "_handle_tools_changed adds + removes via add_tool/remove_tool", _test_D1_handle_tools_changed_diffs_catalogue)
     run_fn("D.2", "client re-list reflects updated catalogue after sync", _test_D2_client_resees_catalogue_after_change)
     run_fn("D.3", "in-flight tool call survives unrelated tool removal", _test_D3_inflight_call_survives_unrelated_removal)

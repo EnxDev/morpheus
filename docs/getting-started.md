@@ -131,7 +131,8 @@ The UI runs in mock mode by default. Set `VITE_MOCK_DATA=false` in the root `.en
 |----------|---------|-------------|
 | `MORPHEUS_REAL_SERVER` | `http://localhost:5010` | Downstream MCP server URL |
 | `MORPHEUS_PROXY_PORT` | `5020` | Port for the HTTP proxy |
-| `MORPHEUS_PROXY_KEY` | (empty — open) | Proxy auth key; when set, both REST and `/mcp/` require it |
+| `MORPHEUS_PROXY_KEY` | (empty — open) | Proxy auth key for REST; also for `/mcp/` when no capability map is set (with one, `/mcp/` takes per-run tokens) |
+| `MORPHEUS_ADMIN_KEY` | (empty) | Operator key for run grants, grant, revoke, and intent writes; required once `MORPHEUS_PROXY_KEY` is set |
 | `MORPHEUS_DOWNSTREAM_TRANSPORT` | `plain_jsonrpc` | `plain_jsonrpc` or `streamable_http` |
 | `MORPHEUS_MCP_PATH` | `/mcp/` | Mount path for the upstream MCP streamable-HTTP endpoint |
 | `MORPHEUS_MCP_STATELESS` | (empty — stateful) | Truthy → stateless mode (each POST is independent) |
@@ -154,7 +155,7 @@ cd morpheus
 python tests/run_all_tests.py
 ```
 
-The test suite covers 17 layers (313 tests): schema, domain, confidence, sanitizer, coherence, session guard, validator, clarifier, decision engine, execution, audit, controls, proxy (server + downstream transports + upstream MCP endpoint), MCP server, IBAC, task authority, delegated-authority E2E, and FastAPI endpoints.
+The test suite covers 18 layers (351 tests): schema, domain, confidence, sanitizer, coherence, session guard, validator, clarifier, decision engine, execution, audit, controls, proxy (server + downstream transports + upstream MCP endpoint), MCP server, IBAC, task authority, delegated-authority E2E, per-run grants E2E, and FastAPI endpoints.
 
 ## Next Steps
 
