@@ -1,0 +1,10 @@
+{
+  "task": "feature-branch",
+  "allowed": ["agent.spawn", "code.inline", "fs.*", "git.commit", "git.push", "net.fetch", "package.install", "process.kill", "shell.run", "web.*"],
+  "denied": ["git.push.force", "secrets.read"],
+  "scopes": {
+    "fs.write": ["{cwd}", "{tmp}"],
+    "fs.delete": ["{cwd}", "{tmp}"],
+    "git.push": ["origin/agent/*"]
+  }
+}

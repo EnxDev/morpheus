@@ -58,11 +58,12 @@ These are not style. Breaking one is a bug regardless of test status.
 
 - **Fail closed.** Every authority path defaults to deny. "No rule
   matched" is not permission. This repo has shipped that bug twice
-  already — see the `_UNKNOWN_ACTION` sentinel in `policies/ibac.py`.
+  already.
 - **The LLM proposes, deterministic code decides.** The model may return
   a score or a proposal; a threshold in Python decides. The LLM is used
-  in exactly three places (parser, clarifier, coherence check) — adding
-  a fourth is an architecture change, not an implementation detail.
+  in exactly one place (the proxy's coherence check) — adding a second
+  is an architecture change, not an implementation detail. The guard uses
+  none.
 - **Never infer authority from naming conventions.** `read_*` describes
   how an operation looks, not what was delegated.
 - **Every decision is explainable.** Emit a stable machine-readable
@@ -100,8 +101,8 @@ Security fixes are `fix` — record the security framing in CHANGELOG.md's
 `### Security` section, not as a custom commit type. A non-standard type
 breaks commitlint and semantic-release.
 
-**Scope** is the subsystem, matching the source tree: `execution`,
-`decide`, `audit`, `proxy`, `ibac`, `task-authority`, `parser`. For
+**Scope** is the subsystem, matching the source tree: `guard`,
+`task-authority`, `proxy`, `audit`, `bench`. For
 test-only commits use the layer: `test(layer16): …`. Omit the scope when
 a change is genuinely repo-wide.
 
