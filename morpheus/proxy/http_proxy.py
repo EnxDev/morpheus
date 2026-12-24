@@ -119,6 +119,7 @@ class TaskAuthorityRequest(BaseModel):
     requires_confirmation: list[str] = Field(default_factory=list)
     denied: list[str] = Field(default_factory=list)
     resources: list[str] = Field(default_factory=list)
+    scopes: dict[str, list[str]] = Field(default_factory=dict)
     ttl_seconds: float | None = None
 
 class RunGrantRequest(TaskAuthorityRequest):

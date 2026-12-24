@@ -755,3 +755,40 @@ def register(run_fn=run):
     run_fn("16.60", "RunGrants: revoke is idempotent, keeps the first revoked_at, and None for unknown runs", test_16_60)
     run_fn("16.61", "RunGrants: a grant past retention is swept on the next issue and its token stops authenticating", test_16_61)
     run_fn("16.62", "RunGrants: revoking one run leaves every other run's grant untouched", test_16_62)
+
+    # ── Scopes and malformed grants ─────────────────────────────────────
+
+    def test_16_63():
+        a = TaskAuthority.from_dict({"task": "t", "allowed": ["fs.*"], "scopes": {"fs.write": ["/w/repo", "/w/[id]"]}})
+        assert a.decide("fs.write", "/w/repo/a.py").verdict == ALLOWED
+        assert a.decide("fs.write", "/w/repo").verdict == ALLOWED
+        assert a.decide("fs.write", "/w/[id]/page.tsx").verdict == ALLOWED
+        for outside in ("/w/repository/a.py", "/w/other", None):
+            assert a.decide("fs.write", outside).reason == "resource_not_in_scope", outside
+        assert a.decide("fs.read", "/etc/hosts").verdict == ALLOWED
+        assert a.to_dict()["scopes"] == {"fs.write": ["/w/repo", "/w/[id]"]}
+
+    def test_16_64():
+        a = TaskAuthority.from_dict({"task": "t", "allowed": ["*"], "scopes": {"git.*": ["origin/*"], "git.push": ["origin/feat"]}})
+        assert a.decide("git.push", "origin/feat").verdict == ALLOWED
+        assert a.decide("git.push", "origin/main").reason == "resource_not_in_scope"
+
+    def test_16_65():
+        for bad in ({"allowed": "repo:*"}, {"denied": "x"}, {"resources": "repo:*"}, {"requires_confirmation": [1]},
+                    {"scopes": {"a": "repo:*"}}, {"scopes": ["a"]}):
+            try:
+                TaskAuthority.from_dict({"task": "t", **bad})
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {bad}")
+
+    def test_16_66():
+        from proxy.http_proxy import RunGrantRequest, TaskAuthorityRequest
+        body = {"task": "t", "allowed": ["a"], "ttl_seconds": 5, "scopes": {"a": ["r"]}}
+        for model in (RunGrantRequest, TaskAuthorityRequest):
+            assert model(**body).model_dump()["scopes"] == {"a": ["r"]}
+
+    run_fn("16.63", "TaskAuthority: a scope limits only the capability it names, to a folder and what is under it", test_16_63)
+    run_fn("16.64", "TaskAuthority: when several scopes match a capability, the resource must be inside each", test_16_64)
+    run_fn("16.65", "TaskAuthority: a string where a list belongs is refused, not read as single characters", test_16_65)
+    run_fn("16.66", "Proxy: the REST grant bodies keep scopes, so a scoped grant is not issued unscoped", test_16_66)

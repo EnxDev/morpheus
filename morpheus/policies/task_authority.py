@@ -210,6 +210,26 @@ def _matches_any(value: str, patterns: list[str]) -> bool:
     return any(fnmatch(value, p) for p in patterns)
 
 
+def _strings(data: dict, key: str) -> list[str]:
+    """``list("repo:*")`` would contain ``*``, a grant of everything."""
+    value = data.get(key) or []
+    if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"'{key}' must be a list of strings")
+    return list(value)
+
+
+def _in_scope(resource: str, scope: list[str]) -> bool:
+    """A scope entry is a pattern, or a directory that holds the resource.
+
+    The directory test comes first because a real path may contain
+    ``[id]``, which fnmatch would read as a character class.
+    """
+    return any(
+        resource == s or resource.startswith(s.rstrip("/") + "/") or fnmatch(resource, s)
+        for s in scope
+    )
+
+
 # ── Task authority ──────────────────────────────────────────────────────────
 
 @dataclass
@@ -235,6 +255,9 @@ class TaskAuthority:
     denied: list[str] = field(default_factory=list)
     resources: list[str] = field(default_factory=list)
     expires_at: float | None = None
+    # Capability pattern → resource patterns. Narrows only the capabilities
+    # it names, where ``resources`` applies to every one of them.
+    scopes: dict[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict, now: float | None = None) -> TaskAuthority:
@@ -255,14 +278,19 @@ class TaskAuthority:
             base = time.time() if now is None else now
             expires_at = base + float(ttl)
 
+        scopes = data.get("scopes") or {}
+        if not isinstance(scopes, dict):
+            raise ValueError("'scopes' must map a capability to a list of strings")
+
         return cls(
             task=task,
             principal=data.get("principal", "system"),
-            allowed=list(data.get("allowed") or []),
-            requires_confirmation=list(data.get("requires_confirmation") or []),
-            denied=list(data.get("denied") or []),
-            resources=list(data.get("resources") or []),
+            allowed=_strings(data, "allowed"),
+            requires_confirmation=_strings(data, "requires_confirmation"),
+            denied=_strings(data, "denied"),
+            resources=_strings(data, "resources"),
             expires_at=expires_at,
+            scopes={k: _strings(scopes, k) for k in scopes},
         )
 
     def is_expired(self, now: float | None = None) -> bool:
@@ -307,6 +335,12 @@ class TaskAuthority:
             if resource is None or not _matches_any(resource, self.resources):
                 return _decision(DENIED, "resource_not_in_scope")
 
+        for pattern, allowed_resources in self.scopes.items():
+            if fnmatch(capability, pattern) and not (
+                resource is not None and _in_scope(resource, allowed_resources)
+            ):
+                return _decision(DENIED, "resource_not_in_scope")
+
         return _decision(verdict, reason)
 
     def to_dict(self) -> dict:
@@ -318,6 +352,7 @@ class TaskAuthority:
             "denied": list(self.denied),
             "resources": list(self.resources),
             "expires_at": self.expires_at,
+            "scopes": {k: list(v) for k, v in self.scopes.items()},
         }
 
 

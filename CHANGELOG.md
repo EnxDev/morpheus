@@ -6,7 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`morpheus run`: run grants for coding agents.** Starts Claude Code,
+  Codex or OpenCode under a grant that lists what this one run may do and
+  expires. The agent's own pre-tool hook asks the grant about every
+  shell command, file change and MCP call, for that process only: no
+  agent configuration is written. `revoke`, `report`, `check` and
+  `replay` manage, explain and test grants. Standard library only.
+- **Per-capability `scopes` on a task authority**, next to `resources`,
+  which applies to every capability at once. Accepted by the REST grant
+  endpoints too.
+
 ### Security
+
+- **A string where a grant expects a list became a wildcard.**
+  `TaskAuthority.from_dict({"resources": "repo:*"})` split the string
+  into characters, and the `*` among them matched everything. It now
+  raises `ValueError`. REST callers were not affected: the request model
+  already refused it.
 
 - **Every agent on `/mcp/` shared one task grant.** **Breaking change**
   for `/mcp/` on proxies started with `--capability-map`.
