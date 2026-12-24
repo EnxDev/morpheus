@@ -236,6 +236,8 @@ class _Reader:
             out.append("\0\0")
             self.i = i + 2
             return True
+        if nxt == "[" and not re.match(r"\[[\w +*/-]*\]", s[i + 1:i + 40]):
+            self.script.opaque.append("old_arithmetic")  # `$[ … ]` can hold more than a sum
         out.append("$")
         self.i = i + 1
         return False

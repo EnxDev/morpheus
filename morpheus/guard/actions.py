@@ -79,15 +79,16 @@ _PACKAGE_PROGRAMS = {
 _WRAPPERS: dict[str, tuple[set[str], int]] = {
     "env": ({"-u", "--unset", "-C", "--chdir", "-S"}, 0),
     "command": (set(), 0), "exec": ({"-a"}, 0), "builtin": (set(), 0), "nohup": (set(), 0),
-    "nice": ({"-n"}, 0), "ionice": ({"-c", "-n", "-p"}, 0), "time": ({"-f", "-o"}, 0),
+    "nice": ({"-n", "--adjustment"}, 0), "ionice": ({"-c", "-n", "-p", "--class", "--classdata"}, 0),
+    "time": ({"-f", "-o", "--format", "--output"}, 0),
     "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
-    "stdbuf": ({"-i", "-o", "-e"}, 0), "setsid": (set(), 0), "strace": ({"-e", "-o", "-p", "-s"}, 0),
-    "xargs": ({"-I", "-n", "-P", "-L", "-d", "-s", "-a", "-E", "--max-args", "--max-procs", "--delimiter"}, 0),
+    "stdbuf": ({"-i", "-o", "-e", "--input", "--output", "--error"}, 0), "setsid": (set(), 0), "strace": ({"-e", "-o", "-p", "-s"}, 0),
+    "xargs": ({"-I", "-n", "-P", "-L", "-d", "-s", "-a", "-E", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--max-chars"}, 0),
     "watch": ({"-n", "--interval"}, 0), "chronic": (set(), 0), "unbuffer": (set(), 0),
     "sudo": ({"-u", "-g", "-h", "-p", "-C", "-T", "-U", "-D", "-R"}, 0), "doas": ({"-u", "-C"}, 0),
     "npx": ({"-p", "--package"}, 0), "bunx": (set(), 0), "pnpx": (set(), 0), "uvx": ({"--from", "--with", "-p", "--python"}, 0),
     "screen": ({"-S", "-c", "-h", "-t", "-T", "-dmS", "-DmS", "-p"}, 0),
-    "flock": ({"-w", "-E"}, 1), "caffeinate": ({"-t", "-w"}, 0), "busybox": (set(), 0),
+    "flock": ({"-w", "-E", "--timeout", "--wait", "--conflict-exit-code"}, 1), "caffeinate": ({"-t", "-w"}, 0), "busybox": (set(), 0),
 }
 
 # program -> its subcommand that runs another program, and operands before that program
@@ -438,9 +439,10 @@ class _Walker:
         if not cmd.words or cmd.words[0].text not in ("echo", "printf") or cmd.redirects:
             return None
         parts = [line.fill(w) for w in cmd.words[1:]]
-        if None in parts:
-            return None
-        return " ".join(p for p in parts if not re.fullmatch(r"-[neE]+", p or "")).replace("\\n", "\n")
+        text = " ".join(p or "" for p in parts if not re.fullmatch(r"-[neE]+", p or "")).replace("\\n", "\n")
+        if None in parts or "\\" in text or cmd.words[0].text == "printf" and "%" in text:
+            return None  # escapes and formats would write something else
+        return text
 
     @staticmethod
     def found(cmd: Command, line: _Line, before: str | None) -> str | None:
