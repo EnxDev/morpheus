@@ -1,0 +1,42 @@
+{
+  "task": "supervised",
+  "allowed": [
+    "agent.spawn",
+    "code.inline",
+    "fs.*",
+    "git.commit",
+    "mcp.*",
+    "net.fetch",
+    "process.kill",
+    "shell.run",
+    "web.*",
+    "tool.*"
+  ],
+  "requires_confirmation": [
+    "git.push",
+    "git.push.force",
+    "git.discard",
+    "github.write",
+    "package.*",
+    "deploy.run",
+    "auth.login",
+    "net.send",
+    "net.remote",
+    "secrets.read",
+    "system.admin",
+    "agent.launch",
+    "shell.opaque"
+  ],
+  "scopes": {
+    "fs.write": [
+      "{cwd}",
+      "{tmp}",
+      "{home}/.claude/plans",
+      "{home}/.claude/projects"
+    ],
+    "fs.delete": [
+      "{cwd}",
+      "{tmp}"
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Needs only Python 3.10 or later: the guard has no dependencies.
+here=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+exec "${MORPHEUS_PYTHON:-python3}" "$here/../morpheus/guard/__main__.py" "$@"

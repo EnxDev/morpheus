@@ -51,6 +51,8 @@ from tests.test_layer15_ibac import register as reg15
 from tests.test_layer16_task_authority import register as reg16
 from tests.test_layer17_delegated_authority_e2e import register as reg17
 from tests.test_layer18_run_grants_e2e import register as reg18
+from tests.test_layer19_run_guard import register as reg19
+from tests.test_layer20_guard_cli import register as reg20
 
 reg01(run)
 reg02(run)
@@ -76,6 +78,8 @@ reg15(run)
 reg16(run)
 reg17(run)
 reg18(run)
+reg19(run)
+reg20(run)
 
 # ── Summary ─────────────────────────────────────────────────────────────────
 

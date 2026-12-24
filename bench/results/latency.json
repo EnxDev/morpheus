@@ -1,0 +1,40 @@
+{
+ "date": "2026-12-24",
+ "machine": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39, 16 CPUs",
+ "python": "3.11.15",
+ "calls_each": 200,
+ "ms": {
+  "start the interpreter only": {
+   "p50": 6.4,
+   "p95": 9.4,
+   "p99": 13.3
+  },
+  "short command": {
+   "p50": 54.5,
+   "p95": 79.2,
+   "p99": 100.1
+  },
+  "compound command": {
+   "p50": 55.1,
+   "p95": 83.2,
+   "p99": 93.0
+  },
+  "60 KB heredoc": {
+   "p50": 58.0,
+   "p95": 82.9,
+   "p99": 95.0
+  },
+  "denied push": {
+   "p50": 50.7,
+   "p95": 63.8,
+   "p99": 81.4
+  },
+  "file edit": {
+   "p50": 45.7,
+   "p95": 58.9,
+   "p99": 62.4
+  }
+ },
+ "log_bytes_per_call": 711,
+ "records": 1000
+}

@@ -1,0 +1,7 @@
+{
+  "name": "morpheus-guard",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": { ".": "./index.js", "./server": "./index.js" }
+}

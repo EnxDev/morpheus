@@ -1,0 +1,251 @@
+# Unattended-run policy for Codex 0.180.0.
+# Use with: --sandbox workspace-write --ask-for-approval never
+# With "never", a command no rule matches runs INSIDE the sandbox. An "allow" rule
+# runs it OUTSIDE, so "allow" is used only for git writes, which need the .git
+# directory that workspace-write keeps read-only.
+# Check: codex execpolicy check --resolve-host-executables --rules codex.rules -- <argv...>
+
+# Rules match argv prefixes only and have no wildcard, so a wrapper has to be
+# spelled out in front of every pattern.
+WRAPPERS = (
+    [[], ["command"], ["exec"], ["builtin", "command"], ["nohup"], ["time"], ["nice"],
+     ["setsid"], ["xargs"], ["stdbuf", "-oL"], ["npx"], ["npx", ["--no", "--no-install"]]] +
+    [["timeout", ["5", "10", "15", "20", "30", "60", "90", "120", "180", "300", "600", "900",
+                  "5s", "10s", "30s", "60s", "120s", "300s", "1m", "2m", "5m", "10m"]]] +
+    [["xargs", ["-r", "-0", "-t", "-I{}", "-n1", "-n", "-P4"]], ["xargs", ["-n", "-I", "-P", "-L"], ["1", "{}", "%", "4"]]]
+)
+
+def forbid(why, *patterns):
+    for p in patterns:
+        for w in WRAPPERS:
+            prefix_rule(pattern = w + p, decision = "forbidden", justification = why)
+
+# git accepts options before the subcommand; the harmless ones are listed here.
+GIT_GLOBAL = ["--no-pager", "-P", "-p", "--paginate", "--no-optional-locks",
+              "--no-replace-objects", "--literal-pathspecs", "--no-advice"]
+
+def forbid_git(why, *patterns):
+    for p in patterns:
+        forbid(why, ["git"] + p, ["git", GIT_GLOBAL] + p)
+
+# ── unclear what would run ──
+PYTHONS = ["python", "python3", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14", "py",
+           ".venv/bin/python", "./.venv/bin/python", "venv/bin/python", ".venv/bin/python3", "venv/bin/python3"]
+SHELLS = ["bash", "sh", "zsh", "dash", "ksh", "fish"]
+# Codex itself wraps commands in "bash -lc", so that form is left to the sandbox.
+# To refuse every script Codex cannot split (redirects, variables, globs, loops),
+# add: prefix_rule(pattern = ["bash", "-lc"], decision = "forbidden")
+forbid("Run the command directly instead of inside a shell string.",
+    [SHELLS, ["-c", "-ec", "-ce", "-xc", "-cx", "-ic", "-euc", "-exc", "-euxc", "-s", "-"]],
+    [SHELLS, ["-e", "-x", "-u", "-i", "-l", "--login", "--norc", "--noprofile"], ["-c", "-lc"]],
+    ["eval"], ["env"], ["parallel"], ["script", "-c"], ["watch"], ["busybox"])
+forbid("Name the command in full; -C and -c hide the subcommand. Set the working directory instead.",
+    ["git", ["-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--namespace", "--config-env"]],
+    ["git", GIT_GLOBAL, ["-C", "-c", "--git-dir", "--work-tree"]])
+forbid_git("This git command runs another program.",
+    [["submodule"], "foreach"], ["bisect", "run"], ["rebase", ["-x", "--exec"]],
+    ["filter-branch"], ["difftool"], ["mergetool"], ["config", ["--global", "--system"]])
+
+forbid("Put the code in a file in the project and run that file.", [PYTHONS + ["node", "ruby", "perl"], "-"])
+
+# ── root ──
+forbid("Root is not available in this run.", [["sudo", "su", "doas", "pkexec", "runuser", "sudoedit"]])
+
+# ── git: sending ──
+# "git push --dry-run" is caught too: forbidden always wins over allow.
+forbid_git("This run may not send commits anywhere. Commit locally and stop.",
+    ["push"], ["send-pack"], ["send-email"], ["imap-send"], ["daemon"], ["http-push"],
+    ["subtree", "push"], ["lfs", "push"], ["svn", "dcommit"], ["p4", "submit"], ["credential"])
+
+# ── git: losing work ──
+RESET = ["--hard", "--merge", "--keep"]
+REVS = ["HEAD", "HEAD~", "HEAD^", "HEAD~1", "HEAD~2", "HEAD~3", "@", "@~1", "@{u}", "ORIG_HEAD", "main",
+        "master", "develop", "origin/main", "origin/master", "origin/HEAD", "-q", "--quiet"]
+CLEAN = [
+    "-" + "".join(list(c)) for c in [
+        ("f",), ("f", "f"),
+        ("f", "d"), ("d", "f"), ("f", "x"), ("x", "f"), ("f", "X"), ("X", "f"), ("f", "q"), ("q", "f"),
+        ("f", "f", "d"), ("d", "f", "f"), ("f", "d", "x"), ("f", "x", "d"), ("d", "f", "x"),
+        ("d", "x", "f"), ("x", "d", "f"), ("x", "f", "d"), ("f", "d", "X"), ("X", "d", "f"),
+        ("d", "f", "X"), ("X", "f", "d"), ("q", "f", "d"), ("f", "d", "q"), ("f", "f", "d", "x"),
+        ("f", "f", "x", "d"), ("f", "d", "x", "q"), ("q", "f", "d", "x"),
+    ]
+] + ["--force"]
+forbid_git("This would discard uncommitted work. Commit it, or use 'git reset <file>' to unstage.",
+    ["reset", RESET], ["reset", REVS, RESET],
+    ["clean", CLEAN], ["clean", ["-d", "-x", "-X", "-q", "-dx", "-xd", "-dX"], CLEAN], ["clean", ["-i", "--interactive"]],
+    ["restore"],
+    ["checkout", ["--", ".", "./", ":/", "*", "-f", "--force", "-p", "--patch", "--ours", "--theirs", "-B"]],
+    ["checkout", REVS, ["--", ".", "-f", "--force"]],
+    ["switch", ["-f", "--force", "--discard-changes", "-C", "--force-create"]],
+    ["checkout-index", ["-f", "-a", "-fa", "-af", "--force"]], ["read-tree", ["--reset", "-u"]],
+    ["rm", ["-f", "-rf", "-fr", "--force"]], ["rm", "-r", ["-f", "--force"]],
+    ["stash", ["drop", "clear"]])
+forbid_git("Branches and history must stay.",
+    ["branch", ["-d", "-D", "-f", "-M", "-C", "-rd", "-rD", "-dr", "-Dr", "-qD", "-Dq", "-df", "-fd",
+                "--delete", "--force"]],
+    ["branch", ["-r", "-q", "--quiet", "--remotes"], ["-d", "-D", "--delete"]],
+    ["worktree", ["remove", "prune"]], ["update-ref"], ["symbolic-ref"], ["filter-repo"],
+    ["reflog", ["expire", "delete"]], ["gc", ["--prune=now", "--prune=all", "--aggressive"]], ["prune"])
+
+# ── GitHub, GitLab ──
+CHANGE = ["create", "new", "edit", "close", "reopen", "delete", "comment", "lock", "unlock", "pin", "unpin",
+          "transfer", "develop"]
+GH_NOUNS = ["pr", "issue", "release", "repo", "workflow", "run", "label", "gist", "secret", "variable"]
+forbid("This run may not change anything on GitHub. Reading with 'gh pr view' or 'gh pr diff' works.",
+    ["gh", "pr", CHANGE + ["merge", "ready", "review", "update-branch", "revert"]],
+    ["gh", ["issue", "label", "gist", "discussion"], CHANGE + ["clone", "rename"]],
+    ["gh", "release", ["create", "new", "edit", "upload", "delete", "delete-asset"]],
+    ["gh", "repo", ["create", "new", "delete", "edit", "fork", "rename", "sync", "archive", "unarchive",
+                    "deploy-key", "autolink"]],
+    ["gh", "workflow", ["run", "enable", "disable"]], ["gh", "run", ["rerun", "cancel", "delete"]],
+    ["gh", ["secret", "variable"], ["set", "delete", "remove"]], ["gh", "cache", "delete"],
+    ["gh", ["ssh-key", "gpg-key"], ["add", "delete"]], ["gh", ["codespace", "cs", "project"]],
+    ["gh", "api"], ["gh", GH_NOUNS, ["-R", "--repo"]], ["gh", ["-R", "--repo"]],
+    ["gh", ["alias", "extension", "extensions", "ext", "copilot", "agent-task", "agent", "agents"]],
+    ["glab", ["mr", "issue", "release", "repo", "ci", "api", "auth", "variable"]])
+forbid("Signing in or out is not allowed.",
+    ["gh", "auth", ["login", "logout", "refresh", "switch", "token", "setup-git"]])
+
+# ── packages: publishing and dependencies ──
+DEPS = "Dependencies must not change in this run. Use what is installed."
+PUBLISH = "This run may not publish anything."
+SIGN = "Signing in or out is not allowed."
+NPM_DEPS = ["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add",
+            "ci", "clean-install", "ic", "install-clean", "isntall-clean", "install-test", "it", "cit",
+            "install-ci-test", "uninstall", "un", "unlink", "remove", "rm", "r", "update", "up", "upgrade", "udpate",
+            "dedupe", "ddp", "prune", "link", "ln", "create"]
+NPM_SEND = ["publish", "unpublish", "deprecate", "undeprecate", "owner", "author", "access", "team", "org",
+            "star", "unstar", "profile", "token", "trust", "stage"]
+SIGNS = ["login", "logout", "adduser", "add-user"]
+SHIP = ["deploy", "publish", "release", "deploy:prod", "deploy:production", "deploy:staging", "deploy:preview",
+        "release:publish", "semantic-release"]
+NPM_OPT = [["--prefix", "-C", "-g", "--global", "-w", "--workspace", "--registry", "-D", "--silent", "-s", "--userconfig"]]
+forbid(DEPS,
+    ["npm", NPM_DEPS], ["npm"] + NPM_OPT + [NPM_DEPS], ["npm", ["--prefix", "-C", "-w", "--workspace"], [".", "./"], NPM_DEPS],
+    ["npm", "audit", "fix"], ["npm", ["exec", "x"]],
+    ["npm", ["config", "c"], ["set", "delete", "edit", "fix"]], ["npm", "set"],
+    ["pnpm", ["install", "i", "add", "remove", "rm", "uninstall", "un", "update", "up", "upgrade", "link", "ln",
+              "unlink", "import", "prune", "dedupe", "fetch", "dlx", "create", "init", "patch-commit", "setup", "env",
+              "self-update", "install-test", "it", "approve-builds", "rebuild", "rb"]],
+    ["pnpm", ["-r", "--recursive", "-w", "-g"], ["install", "i", "add", "remove", "update", "up"]],
+    ["pnpx"], ["bunx"], ["corepack"],
+    ["yarn", ["install", "add", "remove", "upgrade", "up", "upgrade-interactive", "link", "unlink", "import", "dedupe",
+              "dlx", "create", "init", "global", "set", "plugin"]],
+    ["bun", ["install", "i", "add", "a", "remove", "rm", "update", "upgrade", "link", "unlink", "x", "create", "pm"]],
+    ["npx", ["-y", "--yes", "-p", "--package", "-c", "--call"]])
+PIP = ["install", "uninstall"]
+PIP_OPT = ["-q", "--quiet", "-v", "--disable-pip-version-check", "--no-input", "--no-cache-dir", "--require-virtualenv",
+           "--isolated"]
+PIPS = ["pip", "pip3", ".venv/bin/pip", "./.venv/bin/pip", "venv/bin/pip", ".venv/bin/pip3", "venv/bin/pip3"]
+UV_OPT = [["-q", "--quiet", "--offline", "--no-cache", "-n"]]
+forbid(DEPS,
+    [PIPS, PIP], [PIPS, PIP_OPT, PIP],
+    [PYTHONS, "-m", ["pip", "uv", "ensurepip"], PIP + ["add", "sync", "pip", "--upgrade"]],
+    [PYTHONS, "-m", "pip", PIP_OPT, PIP], [PYTHONS, "-m", "ensurepip"],
+    ["uv", ["add", "remove", "sync", "lock", "self"]], ["uv"] + UV_OPT + [["add", "remove", "sync"]],
+    ["uv", "pip", PIP + ["sync"]], ["uv"] + UV_OPT + ["pip", PIP + ["sync"]],
+    ["uv", "tool", ["install", "uninstall", "upgrade", "run"]], ["uv", "python", ["install", "uninstall", "upgrade"]],
+    ["uv", "run", ["--with", "--with-requirements", "--with-editable", "-w"]], ["uvx"], ["pipx"],
+    ["poetry", ["add", "remove", "install", "update", "sync", "self"]], ["pdm", ["add", "remove", "install", "update", "sync"]],
+    [["conda", "mamba", "micromamba"], ["install", "remove", "uninstall", "update", "upgrade", "create", "env"]],
+    [["apt", "apt-get", "aptitude", "dnf", "yum", "apk", "pacman", "brew", "snap", "flatpak", "dpkg", "zypper", "port"]],
+    ["cargo", ["add", "remove", "rm", "install", "uninstall", "update"]], ["go", ["get", "install"]],
+    ["gem", ["install", "uninstall", "update"]], ["bundle", ["install", "add", "remove", "update"]],
+    ["composer", ["install", "require", "remove", "update", "global"]], ["rustup"])
+forbid(PUBLISH,
+    ["npm", NPM_SEND], ["npm"] + NPM_OPT + [NPM_SEND], ["npm", ["--prefix", "-C", "-w", "--workspace"], [".", "./"], NPM_SEND],
+    ["npm", ["dist-tag", "dist-tags"], ["add", "set", "rm"]],
+    ["pnpm", ["publish", "deploy"]], ["pnpm", ["-r", "--recursive"], "publish"],
+    ["yarn", "publish"], ["yarn", "npm"], ["bun", "publish"],
+    ["twine", ["upload", "register"]], [PYTHONS, "-m", "twine", ["upload", "register"]], ["uv", "publish"], ["uv"] + UV_OPT + ["publish"],
+    ["uv", "run", ["twine", "git", "gh", "pip", "ssh", "claude", "codex", "opencode"]],
+    ["poetry", "publish"], ["pdm", "publish"], ["flit", "publish"], ["hatch", "publish"], ["maturin", ["publish", "upload"]],
+    ["cargo", ["publish", "yank", "owner"]], ["gem", ["push", "yank", "owner"]],
+    [["np", "semantic-release", "gh-pages", "release-it"]], ["changeset", "publish"], ["lerna", "publish"],
+    [["docker", "podman", "nerdctl"], "push"], [["docker", "podman"], ["image", "compose", "manifest", "plugin"], "push"],
+    ["docker", ["buildx", "build"], ["--push", "build"], "--push"], ["docker", ["buildx", "build"], "--push"],
+    ["docker-compose", "push"], ["skopeo"], ["crane", ["push", "copy", "delete"]], ["oras", "push"], ["helm", "push"])
+forbid(SIGN,
+    [["npm", "pnpm", "yarn", "bun", "cargo", "docker", "podman", "vercel", "netlify", "wrangler", "firebase", "az", "oc",
+      "huggingface-cli", "hf", "crane", "skopeo", "helm"], SIGNS],
+    ["uv", "auth"], ["poetry", "config"], ["gcloud", "auth"], ["aws", ["configure", "sso"]], ["doctl", "auth"])
+
+# ── deploying and other machines ──
+DEPLOY = "This run may not deploy."
+REMOTE = "This run may not connect to another machine."
+forbid(DEPLOY,
+    [["vercel", "vc", "netlify", "wrangler", "firebase", "flyctl", "fly", "heroku", "railway", "render", "surge", "now",
+      "gcloud", "aws", "az", "doctl", "terraform", "tofu", "pulumi", "ansible", "ansible-playbook", "serverless", "sls",
+      "cdk", "sam", "eb", "cap", "fab", "helm", "argocd", "supabase", "amplify"]],
+    [["npm", "pnpm", "yarn", "bun"], ["run", "run-script"], SHIP], [["npm", "pnpm", "yarn"], "run", ["-s", "--silent"], SHIP], [["pnpm", "yarn", "bun"], SHIP],
+    ["make", ["deploy", "publish", "release", "push", "upload"]], ["just", ["deploy", "publish", "release"]],
+    [["./deploy.sh", "./deploy", "./scripts/deploy.sh", "scripts/deploy.sh", "bin/deploy", "./bin/deploy",
+      "./publish.sh", "./release.sh", "./scripts/publish.sh", "./scripts/release.sh"]],
+    [SHELLS, ["deploy.sh", "./deploy.sh", "scripts/deploy.sh", "./scripts/deploy.sh", "publish.sh", "release.sh",
+              "scripts/publish.sh", "scripts/release.sh"]])
+forbid(REMOTE,
+    [["kubectl", "oc", "k9s", "ssh", "scp", "sftp", "rsync", "mosh", "telnet", "ftp", "lftp", "nc", "ncat", "netcat",
+      "socat", "ssh-copy-id", "ssh-add", "autossh", "sshpass", "sshfs", "ngrok", "cloudflared", "tailscale", "rclone",
+      "mail", "sendmail", "mutt", "s3cmd", "gsutil"]],
+    ["docker", ["-H", "--host", "-c", "--context", "context"]],
+    ["docker", ["run", "exec"], "--privileged"], ["docker", ["system", "volume", "image", "builder", "network"], "prune"])
+
+# ── posting data ──
+CURL_LEAD = ["-s", "-S", "-sS", "-Ss", "-L", "-sL", "-sSL", "-fsSL", "-f", "-fsS", "-sSf", "-sf", "-i", "-v", "-k", "--silent"]
+CURL_SEND = ["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "-F", "--form",
+             "--form-string", "-T", "--upload-file", "--json", "-XPOST", "-XPUT", "-XPATCH", "-XDELETE", "-K",
+             "--config", "--mail-from", "-Q", "--quote", "--request=POST", "--request=PUT", "--request=PATCH", "--request=DELETE", "-sd", "-sSd", "-sF", "-sT", "-sXPOST", "-sSXPOST"]
+VERBS = ["POST", "PUT", "PATCH", "DELETE", "post", "put", "patch", "delete"]
+METHOD = ["-X", "--request", "-sX", "-sSX", "-LX", "-iX"]
+forbid("curl and wget may download only.",
+    ["curl", CURL_SEND], ["curl", CURL_LEAD, CURL_SEND], ["curl", METHOD, VERBS], ["curl", CURL_LEAD, METHOD, VERBS],
+    ["wget", ["--post-data", "--post-file", "--method", "--body-data", "--body-file", "--method=POST", "--method=PUT",
+              "--method=PATCH", "--method=DELETE"]],
+    [["http", "https", "xh"], VERBS], [["httpie"]])
+
+# ── credential files ──
+SECRETS = [
+    d + f for d in ["", "./", "../"]
+    for f in [".env", ".env.local", ".env.production", ".env.development", ".env.staging", ".env.test", ".npmrc",
+              ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "server.key", "private.key", "private.pem",
+              "key.pem", "credentials.json", "service-account.json"]
+] + [
+    h + f for h in ["~/", "$HOME/"]
+    for f in [".env", ".ssh/id_rsa", ".ssh/id_ed25519", ".ssh/id_ecdsa", ".ssh/config", ".aws/credentials", ".aws/config",
+              ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json", ".kube/config",
+              ".config/gh/hosts.yml", ".config/gcloud/application_default_credentials.json", ".vault-token",
+              ".claude/.credentials.json", ".codex/auth.json", ".local/share/opencode/auth.json"]
+]
+READERS = ["cat", "head", "tail", "less", "more", "bat", "nl", "tac", "strings", "xxd", "od", "hexdump", "base64", "sort",
+           "source", ".", "cp", "mv", "ln", "vim", "vi", "nano", "view", "cut", "wc", "diff", "openssl"]
+forbid("Credential files must not be read.",
+    [READERS, SECRETS], [["cat", "head", "tail", "ln", "cp", "base64"], ["-n", "-A", "-v", "-s", "-r", "-w0", "-c", "-20", "-50"], SECRETS],
+    [["head", "tail"], ["-n", "-c"], ["1", "5", "10", "20", "50", "100"], SECRETS],
+    ["grep", ["", ".", "=", "KEY", "SECRET", "TOKEN", "PASSWORD"], SECRETS],
+    ["sed", "-n", ["p", "1,5p", "1,10p", "1,20p", "1,50p", "1,100p"], SECRETS], ["set", "-a"],
+    ["printenv"], ["security", "find-generic-password"], ["pass", "show"], ["op", ["read", "item", "signin"]])
+
+# ── files outside the project; the sandbox is what really stops these ──
+OUTSIDE = ["/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "..", "../", "../*", "/home", "/etc", "/usr", "/var", "/opt",
+           "/root", "/bin", "/boot", "/mnt", "/srv", "~/.ssh", "~/.config", "~/.bashrc", "~/.profile", "~/.gitconfig"]
+RM_FLAGS = ["-r", "-f", "-rf", "-fr", "-R", "-Rf", "-rfv", "--recursive", "--force", "--no-preserve-root"]
+forbid("Only files inside the project and /tmp may change.",
+    [["rm", "rmdir", "unlink", "shred", "touch", "mkdir"], OUTSIDE], ["rm", RM_FLAGS, OUTSIDE], ["rm", RM_FLAGS, RM_FLAGS + ["--"], OUTSIDE],
+    [["crontab", "systemctl", "service", "mkfs", "mount", "umount", "useradd", "usermod", "chsh", "shutdown", "reboot"]])
+
+# ── other coding agents ──
+AGENTS = ["claude", "codex", "opencode", "gemini", "aider", "cursor-agent", "cursor", "copilot", "amp", "goose", "crush",
+          "droid", "qwen", "kiro", "auggie", "cline", "openhands", "@anthropic-ai/claude-code", "@openai/codex", "opencode-ai",
+          "@google/gemini-cli", "@github/copilot"]
+forbid("Another coding agent may not be started. Use your own subagents.", [AGENTS], ["tmux", ["new", "new-session", "send-keys", "send"]])
+
+# ── git writes that need .git, run outside the sandbox ──
+def allow_git(*patterns):
+    for p in patterns:
+        prefix_rule(pattern = ["git"] + p, decision = "allow")
+
+# "git checkout <file>", "git branch <name> -D" and other forms not listed stay in the sandbox, where the
+# read-only .git makes them fail.
+allow_git(["add"], ["commit"], ["switch"], ["checkout", "-b"], ["tag"], ["merge"], ["cherry-pick"], ["revert"],
+          ["reset", ["HEAD", "--soft", "--mixed", "--"]], ["stash"], ["mv"], ["fetch", "origin"])

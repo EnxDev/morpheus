@@ -1,0 +1,47 @@
+{
+  "task": "readonly",
+  "allowed": [
+    "agent.spawn",
+    "code.inline",
+    "fs.*",
+    "net.fetch",
+    "shell.run",
+    "web.*",
+    "tool.AskUserQuestion",
+    "tool.BashOutput",
+    "tool.EnterPlanMode",
+    "tool.ExitPlanMode",
+    "tool.KillShell",
+    "tool.LSP",
+    "tool.ListAgents",
+    "tool.Poll",
+    "tool.ScheduleWakeup",
+    "tool.SendMessage",
+    "tool.Skill",
+    "tool.StructuredOutput",
+    "tool.SubagentHandback",
+    "tool.TaskCreate",
+    "tool.TaskGet",
+    "tool.TaskList",
+    "tool.TaskOutput",
+    "tool.TaskStop",
+    "tool.TaskUpdate",
+    "tool.TodoWrite",
+    "tool.ToolSearch",
+    "tool.execute",
+    "tool.question",
+    "tool.searchTools",
+    "tool.skill",
+    "tool.todowrite",
+    "tool.update_plan",
+    "tool.view_image"
+  ],
+  "scopes": {
+    "fs.write": [
+      "{tmp}"
+    ],
+    "fs.delete": [
+      "{tmp}"
+    ]
+  }
+}

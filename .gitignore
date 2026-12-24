@@ -39,3 +39,6 @@ vite.config.ts.timestamp-*
 # general files
 dcs
 .claude
+
+# Local notes, never committed
+docs/private/
