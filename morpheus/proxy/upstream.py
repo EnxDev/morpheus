@@ -15,7 +15,7 @@ authenticates with its own bearer token and its grant alone decides
 every call; no management tools are exposed. Without, the shared proxy
 key guards the mount and Control 2 (L0/L1/L2) decides.
 
-See ``docs/streamable-http-upstream.md`` for the full design — the
+See ``docs/proxy/streamable-http-upstream.md`` for the full design — the
 locked decisions in §4 are the contract this module follows.
 """
 

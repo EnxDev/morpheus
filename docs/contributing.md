@@ -1,86 +1,22 @@
 # Contributing
 
-## Development Setup
+Until it is merged, this version is on the branch `feat/strategic-redesign`.
 
 ```bash
-git clone https://github.com/EnxDev/morpheus.git
-cd morpheus
-
-# Python backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r morpheus/requirements.txt
-pip install -r morpheus/requirements-dev.txt   # needed to run the test suite
-
-# Environment
-cp morpheus/.env.example morpheus/.env
-
-# Run the server. The provider is auto-detected from whichever API key
-# is set in .env (OPENAI_API_KEY, ANTHROPIC_API_KEY) or falls back to a
-# local Ollama install when no key is found.
-cd morpheus
-uvicorn main:app --reload --port 8000
-
-# For local validation without API keys, use Ollama:
-#   Set MORPHEUS_LLM_PROVIDER=ollama in .env
-#   ollama pull <preferred-model> && ollama serve
-
-# Frontend (optional)
-cd ..
-npm install
-npm run dev
+git clone -b feat/strategic-redesign https://github.com/EnxDev/morpheus.git && cd morpheus
+python3 -m venv morpheus/.venv
+morpheus/.venv/bin/pip install -r morpheus/requirements.txt
+cd morpheus && .venv/bin/python tests/run_all_tests.py
 ```
 
-## Running Tests
+The guard itself (`morpheus/guard`, `bin/morpheus`) needs only Python 3.10 or later and no package. The requirements are for the MCP proxy and the tests. The tests need no network, model or key.
 
-```bash
-cd morpheus
+| Path | Holds |
+|---|---|
+| `morpheus/guard/` | Run grants for coding agents: shell reader, classifier, grant store, hook, launcher, replay |
+| `morpheus/policies/task_authority.py` | The grant itself. Shared by the guard and the proxy |
+| `morpheus/proxy/`, `controls.py`, `audit/`, `llm/` | The MCP proxy. Frozen: fixes only |
+| `morpheus/tests/` | One file per layer. Read the Tests section of [CLAUDE.md](../CLAUDE.md) before adding one |
+| `bench/` | Labelled commands, real-agent benchmark, latency. See [methodology](evaluation/methodology.md) |
 
-# Full test suite (351 tests across 18 layers)
-python tests/run_all_tests.py
-
-# E2E mock tests only (no LLM needed)
-python tests/test_cases.py
-
-# TypeScript check
-cd ..
-npm run typecheck
-```
-
-## Project Structure
-
-- `morpheus/` — Main Python package
-  - `llm/` — LLM provider abstraction (Ollama, OpenAI, Anthropic providers)
-  - `parser/` — NL to structured intent (LLM)
-  - `validator/` — Schema + LLM validation
-  - `clarifier/` — Interactive field resolution (LLM)
-  - `policies/` — Confidence thresholds, IBAC authorization tuples
-  - `decision_engine/` — Deterministic action selection
-  - `execution/` — Plan builder + executor
-  - `proxy/` — MCP Proxy (Control 2): downstream transports + upstream MCP server endpoint
-  - `audit/` — Audit logger with pluggable sinks
-  - `domain/` — Domain-agnostic config system
-  - `sdk/` — Python client + FastAPI middleware
-  - `controls.py` — Independent control toggles
-  - `main.py` — FastAPI server
-  - `mcp_server.py` — MCP tools (stdio transport for desktop/IDE clients)
-  - `tests/` — Test suite
-- `src/` — React testing UI
-- `docs/` — Documentation
-
-## Code Style
-
-- Python 3.11+ features (`str | None`, dataclasses, `from __future__ import annotations`)
-- No unnecessary abstractions
-- Deterministic behavior over LLM-dependent behavior
-- Every decision must be auditable
-- LLM proposes, thresholds decide — the LLM never makes the final call
-
-## Pull Requests
-
-1. Create a feature branch
-2. Write tests for new functionality
-3. Run `python tests/run_all_tests.py` and ensure all tests pass
-4. Run `npm run typecheck` if frontend was changed
-5. Keep changes focused and minimal
-6. Update documentation if APIs change
+A change to what the guard allows needs a line in [capabilities.md](operations/capabilities.md), a case in `bench/cases.json` or `bench/review-cases.json` that failed before, and a CHANGELOG entry. Code and commit rules are in [CLAUDE.md](../CLAUDE.md).

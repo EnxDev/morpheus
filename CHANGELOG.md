@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking change: the intent pipeline is gone.** The parser,
+  validator, clarifier, confidence policy, decision engine, IBAC
+  tuples, plan review and executor, with `main.py`, `mcp_server.py`,
+  the Python SDK, the React tester and the HR chatbot demo. No use
+  outside this repository is known, and the proxy and the run guard
+  never imported them. The last version with them is commit `06dd8f7`. See
+  `docs/architecture/migration.md`.
+
+### Changed
+
+- The proxy's documents and examples moved to `docs/proxy/`. The proxy
+  itself is unchanged and frozen: fixes, no features.
+
 ### Added
 
 - **`morpheus run`: run grants for coding agents.** Starts Claude Code,

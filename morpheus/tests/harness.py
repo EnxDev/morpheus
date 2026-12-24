@@ -1,4 +1,4 @@
-"""Shared test harness — counters, helpers, service checks."""
+"""Shared test harness — counters and helpers."""
 
 import sys
 from pathlib import Path
@@ -55,27 +55,3 @@ def print_summary():
 
     print()
     return FAILED == 0
-
-
-# ── Service checks ───────────────────────────────────────────────────────────
-
-def check_ollama() -> bool:
-    try:
-        import requests
-        r = requests.get("http://localhost:11434/api/tags", timeout=2)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-def check_backend() -> bool:
-    try:
-        import requests
-        r = requests.get("http://localhost:8000/health", timeout=2)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
-OLLAMA_AVAILABLE = check_ollama()
-BACKEND_AVAILABLE = check_backend()

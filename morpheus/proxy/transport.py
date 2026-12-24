@@ -14,7 +14,7 @@ abstract interface. Concrete implementations live in this same module so
 that the SDK import stays localised.
 
 Design rationale and full context:
-``docs/streamable-http-transport.md`` and ``docs/sdk-notes-phase2.md``.
+``docs/proxy/streamable-http-transport.md``.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ HTTP proxy. Symmetric counterpart to layer 11b (which covers the
 downstream side). Same harness conventions: sync ``fn`` bodies,
 hand-rolled fixtures, no pytest, no pytest-asyncio.
 
-See ``docs/streamable-http-upstream.md`` §10 for the test plan this
+See ``docs/proxy/streamable-http-upstream.md`` §10 for the test plan this
 file implements; sections fill in across Phase 2 commits.
 """
 

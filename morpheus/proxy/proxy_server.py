@@ -43,7 +43,7 @@ class MorpheusProxy:
         #  - None or empty string: construct a StubTransport. The proxy
         #    exists, has an empty tool catalogue, and call_tool() raises
         #    NoBackendConfiguredError. This is the in-process case where
-        #    main.py wants a single MorpheusProxy reference but no real
+        #    a caller wants a single MorpheusProxy reference but no real
         #    downstream has been configured.
         if isinstance(real_server_or_transport, DownstreamTransport):
             self._transport = real_server_or_transport

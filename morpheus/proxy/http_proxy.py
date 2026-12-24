@@ -189,11 +189,6 @@ async def proxy_call(req: ToolCallRequest, request: Request):
     2. Coherence with validated intent (L2 — optional LLM)
 
     Then forwards to the real MCP server or blocks.
-
-    NOTE: IBAC authorization tuples are NOT evaluated on this path.
-    They run in the Control 1 pipeline (`main.py` /api/decide) against
-    execution-plan steps. The delegated-authority check at this hop is
-    Level 0 above.
     """
     _check_auth(request)
     if req.controls_active is not None:
@@ -451,7 +446,7 @@ def init_proxy(
     Also stands up the upstream MCP streamable-HTTP endpoint at
     ``mcp_path`` (mounted on the same FastAPI app) and threads its
     lifespan context onto the parent app's router. See
-    ``docs/streamable-http-upstream.md`` §8 for why the lifespan
+    ``docs/proxy/streamable-http-upstream.md`` §8 for why the lifespan
     threading is mandatory — without it the first MCP request fails
     with "Task group is not initialized".
     """

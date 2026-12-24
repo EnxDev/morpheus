@@ -5,7 +5,7 @@ streamable-HTTP implementation, session lifecycle, and the session-loss
 error-code guard. Follows Layer 11's harness conventions: sync ``fn``
 bodies, hand-rolled fixtures, no pytest.
 
-See ``docs/streamable-http-transport.md`` and ``docs/sdk-notes-phase2.md``
+See ``docs/proxy/streamable-http-transport.md``
 for the design rationale these tests protect.
 """
 
