@@ -1,9 +1,7 @@
 # Contributing
 
-Until it is merged, this version is on the branch `feat/strategic-redesign`.
-
 ```bash
-git clone -b feat/strategic-redesign https://github.com/EnxDev/morpheus.git && cd morpheus
+git clone https://github.com/EnxDev/morpheus.git && cd morpheus
 python3 -m venv morpheus/.venv
 morpheus/.venv/bin/pip install -r morpheus/requirements.txt
 cd morpheus && .venv/bin/python tests/run_all_tests.py

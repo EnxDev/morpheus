@@ -15,10 +15,10 @@ That run may work in its folder, run programs, commit and push `feat-x`. A push 
 
 ## Try it in a minute
 
-Python 3.10 or later. No package, account, service or agent needed. Until it is merged, it is on the branch `feat/strategic-redesign`:
+Python 3.10 or later. No package, account, service or agent needed:
 
 ```bash
-git clone -b feat/strategic-redesign https://github.com/EnxDev/morpheus.git && cd morpheus
+git clone https://github.com/EnxDev/morpheus.git && cd morpheus
 examples/demo.sh
 ```
 

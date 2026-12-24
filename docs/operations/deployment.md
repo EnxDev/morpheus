@@ -3,12 +3,10 @@
 Needs Python 3.10 or later, on Linux or macOS. No package, service or account. Tested on Linux (WSL2) only.
 
 ```bash
-git clone -b feat/strategic-redesign https://github.com/EnxDev/morpheus.git ~/morpheus
+git clone https://github.com/EnxDev/morpheus.git ~/morpheus
 ln -s ~/morpheus/bin/morpheus ~/.local/bin/morpheus
 morpheus check 'git push origin main'
 ```
-
-Until it is merged, this version is on the branch `feat/strategic-redesign`.
 
 ## An unattended run, with everything that helps
 
