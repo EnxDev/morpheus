@@ -206,11 +206,13 @@ function grantOf(r) {
   return el("details", {}, el("summary", {}, T.grant), dl);
 }
 
-// A resource is the agent's own text: offer it for pasting only when it is plain
+// Offers exactly what was denied, never the folder around it. A resource is
+// the agent's own text, so it is offered for pasting only when it is plain
 function option(c) {
   const d = c.decisive, safe = v => /^[\w@.:\/+~][\w@.:\/+~-]*$/.test(v);
   if (!d || !["capability_not_delegated", "resource_not_in_scope"].includes(c.reason) || /^(secrets|shell\.opaque|system)/.test(d.capability) || !safe(d.capability)) return null;
-  if (/^fs\.(write|delete)$/.test(d.capability)) return d.resource && safe(d.resource) ? `--folder ${d.resource.replace(/\/[^\/]*$/, "") || "/"}` : null;
+  // These have a place. Without it, --allow would open every file, remote or host
+  if (!d.resource && /^(fs|git\.push|net|web)\b/.test(d.capability)) return null;
   if (!d.resource) return `--allow ${d.capability}`;
   return safe(d.resource) ? `--allow ${d.capability}=${d.resource}` : null;
 }
