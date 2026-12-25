@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -176,6 +177,34 @@ def register(run_fn=run):
             again = json.loads(b.cli("replay", "--json", str(log)).stdout)
             assert again["outcomes"] == {"allow": live.count("allow"), "deny": live.count("deny")} == {"allow": 2, "deny": 1}, again
 
+    def test_20_9():
+        with _Box() as b:
+            hostile = "echo '</script><script>alert(1)</script><!--' && git push origin main"
+            b.cli("run", "--objective", "totals", "--", "claude", "-p", "x", PLAY=json.dumps(["git status", hostile]))
+            (Path(b.env["MORPHEUS_HOME"]) / "runs" / "run_00000000000000ff").mkdir()
+            done = b.cli("view", "--no-open")
+            page = Path(done.stdout.strip())
+            assert done.returncode == 0 and page.parent == Path(b.env["MORPHEUS_HOME"]), done
+            assert page.stat().st_mode & 0o077 == 0, "the record of a run is private"
+            text = page.read_text()
+            assert text.count("<script") == text.count("</script>") == 2 and "alert(1)</" not in text
+            assert "default-src 'none'" in text and not re.search(r"\b(?:src|href)=|url\(|@import", text)
+            data = json.loads(text.split('type="application/json">')[1].split("</script>")[0])
+            assert data["unreadable_runs"] == 1
+            [shown] = data["runs"]
+            assert shown["objective"] == "totals" and shown["guarded"] and shown["counts"] == {"allow": 1, "deny": 1}
+            stop = shown["calls"][1]
+            assert stop["outcome"] == "deny" and stop["summary"] == hostile and stop["decisive"]["resource"] == "origin/main"
+            other = b.repo / "page.html"
+            assert b.cli("view", "--no-open", "--out", str(other)).stdout.strip() == str(other) and other.exists()
+
+    def test_20_10():
+        sys.path.insert(0, str(_BIN.parent.parent / "morpheus"))
+        from guard.view import trim
+        calls = [{"outcome": "deny" if i == 0 else "allow", "notable": i == 1, "n": i} for i in range(10)]
+        kept, left_out = trim(calls, 3)
+        assert [c["n"] for c in kept] == [0, 1, 7, 8, 9] and left_out == 5
+
     run_fn("20.1", "run: attaches the guard to Claude and Codex, keeps the agent's exit code, revokes the grant and reports", test_20_1)
     run_fn("20.2", "run: an agent whose hook never reports in is stopped, or the run is marked as not guarded", test_20_2)
     run_fn("20.3", "run: refuses options and other Codex hooks that would defeat the guard, and leaves no live grant", test_20_3)
@@ -184,3 +213,5 @@ def register(run_fn=run):
     run_fn("20.6", "check: judges a command without running or recording anything", test_20_6)
     run_fn("20.7", "replay: judges Claude and Codex sessions once per call, runs nothing, and compares two grants", test_20_7)
     run_fn("20.8", "replay: a run's own log gives the verdicts the run was given", test_20_8)
+    run_fn("20.9", "view: writes every run to one private page that loads nothing and that a recorded command cannot break out of", test_20_9)
+    run_fn("20.10", "view: a long run loses only ordinary allowed calls from the page, and says how many", test_20_10)

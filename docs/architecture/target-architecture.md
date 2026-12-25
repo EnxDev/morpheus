@@ -15,7 +15,7 @@ flowchart TB
   R -->|nothing, ask or deny| A
   A --> B[Agent's own rules and OS sandbox]
   B --> M[This machine]
-  J --> T[report]
+  J --> T[report and view]
   S[(Past sessions)] --> Y[replay.py] --> K
 ```
 
@@ -27,6 +27,7 @@ flowchart TB
 | `hook.py` | One process per call. Every failure is a block |
 | `launch.py` | Attaches the hook, checks that it reported in, revokes at the end |
 | `replay.py` | Judges past sessions with the same code. Runs nothing |
+| `view.py`, `view.html` | Writes all runs to one page that loads nothing. No server |
 | `opencode/` | The plugin OpenCode needs, because its hooks run in its own process |
 
 `morpheus/policies/task_authority.py` holds the decision order and is shared with the MCP proxy.

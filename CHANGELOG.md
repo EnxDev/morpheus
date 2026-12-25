@@ -29,6 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   shell command, file change and MCP call, for that process only: no
   agent configuration is written. `revoke`, `report`, `check` and
   `replay` manage, explain and test grants. Standard library only.
+- **`morpheus view`: every run on one page.** Writes a single private HTML
+  file, next to the records, with each run's calls over time, what was
+  stopped and why. Each stop can be marked right or wrong. No server, and
+  the page loads nothing. Recorded commands are shown only as text.
 - **Per-capability `scopes` on a task authority**, next to `resources`,
   which applies to every capability at once. Accepted by the REST grant
   endpoints too.

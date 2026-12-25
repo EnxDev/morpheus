@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{{nonce}}'">
+<title>Morpheus runs</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ground: #e6ecef; --sheet: #f9fbfc; --ink: #14262e; --soft: #50656f; --line: #c3d0d6;
+  --stop: #b3203a; --look: #8a5a00; --pass: #6f9aa3; --pick: #d3e0e5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #13232b; --sheet: #1b2f38; --ink: #e4edf0; --soft: #9db1ba; --line: #35505c;
+    --stop: #ff8797; --look: #e9b750; --pass: #5f909b; --pick: #28444f;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.5 Candara, Optima, "Noto Sans", "Segoe UI", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--look); outline-offset: 2px; }
+code { font: 0.875rem/1.5 "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+h1, h2, p { margin: 0; }
+.soft { color: var(--soft); }
+.stop { color: var(--stop); }
+.look { color: var(--look); }
+
+.trial { padding: 1.5rem 2rem; max-width: 62rem; }
+.trial h1 { font-size: 1.6rem; line-height: 1.25; font-weight: 700; text-wrap: balance; }
+.trial p { margin-top: .4rem; max-width: 68ch; }
+
+.desk { display: grid; grid-template-columns: 19rem minmax(0, 1fr); align-items: start; }
+.runs { list-style: none; margin: 0; padding: 0 0 2rem 1rem; }
+.runs button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: .7rem 1rem; border-radius: .5rem 0 0 .5rem; }
+.runs button:hover { background: var(--pick); }
+.runs button[aria-current=true] { background: var(--sheet); }
+.runs strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; }
+.runs span { display: block; font-size: .875rem; }
+
+.permit { background: var(--sheet); min-height: 70vh; padding: 1.75rem 2rem 3rem; border-radius: .5rem 0 0 0; }
+.permit:focus { outline: none; }
+.permit > h2 { font-size: 1.35rem; line-height: 1.3; overflow-wrap: anywhere; }
+.permit .alarm { margin-top: 1rem; padding: .75rem 1rem; border: 2px solid var(--stop); border-radius: .5rem; font-weight: 700; }
+
+.span { margin: 1.75rem 0; }
+.span svg { display: block; width: 100%; height: 4.5rem; background: var(--ground); }
+.span path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ends { display: flex; justify-content: space-between; gap: 1rem; font-size: .875rem; margin-top: .3rem; font-variant-numeric: tabular-nums; }
+
+details { border-top: 1px solid var(--line); padding: .8rem 0; }
+summary { cursor: pointer; font-weight: 700; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .4rem 1.25rem; margin: .8rem 0 0; }
+dd { margin: 0; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: .5rem; border-top: 1px solid var(--line); padding-top: 1.25rem; }
+.tabs button { border: 1px solid var(--line); background: none; border-radius: 2rem; padding: .35rem 1rem; }
+.tabs button[aria-pressed=true] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+
+.calls { list-style: none; margin: 1rem 0 0; padding: 0; }
+.calls li { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: 0 1rem; padding: .85rem 0; border-bottom: 1px solid var(--line); }
+.calls time { font-size: .875rem; font-variant-numeric: tabular-nums; }
+.calls .why { margin-bottom: .25rem; }
+.calls code { display: block; max-height: 12rem; overflow: auto; }
+.calls .next { font-size: .875rem; margin-top: .4rem; }
+.calls .next code { display: inline; }
+.judge { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.judge button, .more { border: 1px solid var(--line); background: none; border-radius: .4rem; padding: .3rem .8rem; font-size: .9375rem; }
+.judge button[aria-pressed=true] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.more { margin-top: 1rem; }
+
+@media (max-width: 52rem) {
+  .trial { padding: 1.25rem 1rem; }
+  .desk { grid-template-columns: minmax(0, 1fr); }
+  .runs { padding: 0 1rem 1rem; max-height: 15rem; overflow: auto; }
+  .runs button { border-radius: .5rem; }
+  .permit { padding: 1.25rem 1rem 3rem; border-radius: 0; }
+  .calls li { grid-template-columns: minmax(0, 1fr); }
+  .judge button, .more, .tabs button { min-height: 2.75rem; }
+}
+</style>
+</head>
+<body>
+<header class="trial"><h1 id="verdict"></h1><p id="tally"></p><p id="made" class="soft"></p></header>
+<main class="desk"><ul class="runs" id="runs"></ul><section class="permit" id="permit" tabindex="-1"></section></main>
+<script nonce="{{nonce}}" type="application/json">{{data}}</script>
+<script nonce="{{nonce}}">
+"use strict";
+const DATA = JSON.parse(document.querySelector('script[type="application/json"]').textContent);
+const EN = {
+  title: "Morpheus runs", none: "No run recorded yet", start: "Start an agent with this command, then run morpheus view again:",
+  noStops: "Nothing has been stopped so far", toJudge: n => n === 1 ? "1 stop is waiting for your judgement" : `${n} stops are waiting for your judgement`,
+  good: "So far the stops are worth having", bad: "Too many wrong stops: more than one per run", useless: "No stop so far was one you wanted",
+  tally: (r, s, y, w) => `${r} guarded ${r === 1 ? "run" : "runs"}, ${s} ${s === 1 ? "stop" : "stops"}: ${y} right, ${w} wrong.`,
+  made: t => `Page written ${t}. Run morpheus view again to bring it up to date. Your judgements stay in this browser.`,
+  badRuns: n => `${n} ${n === 1 ? "run" : "runs"} could not be read and ${n === 1 ? "is" : "are"} not shown.`,
+  noGoal: "Run with no stated objective", active: "Running", revoked: "Ended", expired: "Expired",
+  calls: n => `${n} ${n === 1 ? "call" : "calls"}`, stopped: n => `${n} stopped`,
+  unguarded: "This run was not guarded: the agent never called the hook.",
+  unreadable: n => `${n} damaged ${n === 1 ? "line" : "lines"} in the record.`,
+  began: t => `Started ${t}`, ended: (t, left) => `Ended ${t}, ${left} before the permission expired`, endedLate: t => `Ended ${t}`, until: t => `Permission until ${t}`,
+  strip: (a, s) => `Calls over time: ${a} allowed, ${s} stopped`,
+  grant: "What this run was allowed to do", allowed: "Allowed", asks: "Asks first", denied: "Never", only: c => `${c} only on`, everywhere: "Every action only on",
+  tabStop: "Stopped", tabLook: "Allowed, worth a look", tabAll: "Every call",
+  emptyStop: "Nothing was stopped in this run.", emptyLook: "Nothing here needs a look.", emptyAll: "The agent made no tool call.",
+  right: "Right stop", wrong: "Wrong stop", more: n => `Show ${n} more`, leftOut: n => `${n} earlier ordinary calls are only in the record, not on this page.`,
+  next: "To allow it next time, start the run with", sub: "by a subagent",
+  why: { capability_not_delegated: "This run was not given this permission", capability_explicitly_denied: "The profile forbids this", resource_not_in_scope: "Allowed, but not in this place",
+    guard_is_protected: "It touches Morpheus itself", task_authority_expired: "The permission had expired", run_grant_revoked: "The permission had been revoked",
+    confirmation_unavailable: "It needs a person's approval, and nobody could be asked", capability_requires_confirmation: "It needs a person's approval", guard_error: "Morpheus failed on this call, so it was blocked" },
+};
+const IT = {
+  title: "Esecuzioni di Morpheus", none: "Nessuna esecuzione registrata", start: "Avvia un agente con questo comando, poi ridai morpheus view:",
+  noStops: "Finora non è stato bloccato nulla", toJudge: n => n === 1 ? "1 blocco aspetta il tuo giudizio" : `${n} blocchi aspettano il tuo giudizio`,
+  good: "Finora i blocchi sono utili", bad: "Troppi blocchi sbagliati: più di uno per esecuzione", useless: "Finora nessun blocco era quello che volevi",
+  tally: (r, s, y, w) => `${r} ${r === 1 ? "esecuzione protetta" : "esecuzioni protette"}, ${s} ${s === 1 ? "blocco" : "blocchi"}: ${y} ${y === 1 ? "giusto" : "giusti"}, ${w} ${w === 1 ? "sbagliato" : "sbagliati"}.`,
+  made: t => `Pagina scritta ${t}. Ridai morpheus view per aggiornarla. I tuoi giudizi restano in questo browser.`,
+  badRuns: n => n === 1 ? "1 esecuzione non è leggibile e non compare." : `${n} esecuzioni non sono leggibili e non compaiono.`,
+  noGoal: "Esecuzione senza obiettivo indicato", active: "In corso", revoked: "Finita", expired: "Scaduta",
+  calls: n => `${n} ${n === 1 ? "chiamata" : "chiamate"}`, stopped: n => `${n} ${n === 1 ? "bloccata" : "bloccate"}`,
+  unguarded: "Questa esecuzione non era protetta: l'agente non ha mai chiamato Morpheus.",
+  unreadable: n => `${n} ${n === 1 ? "riga danneggiata" : "righe danneggiate"} nel registro.`,
+  began: t => `Inizio ${t}`, ended: (t, left) => `Fine ${t}, ${left} prima della scadenza del permesso`, endedLate: t => `Fine ${t}`, until: t => `Permesso fino a ${t}`,
+  strip: (a, s) => `Chiamate nel tempo: ${a} permesse, ${s} bloccate`,
+  grant: "Che cosa poteva fare questa esecuzione", allowed: "Permesso", asks: "Chiede prima", denied: "Mai", only: c => `${c} solo su`, everywhere: "Ogni azione solo su",
+  tabStop: "Bloccate", tabLook: "Permesse, da guardare", tabAll: "Tutte le chiamate",
+  emptyStop: "In questa esecuzione non è stato bloccato nulla.", emptyLook: "Qui non c'è nulla da guardare.", emptyAll: "L'agente non ha usato strumenti.",
+  right: "Blocco giusto", wrong: "Blocco sbagliato", more: n => `Mostra altre ${n}`, leftOut: n => `${n} chiamate ordinarie precedenti sono solo nel registro, non in questa pagina.`,
+  next: "Per permetterlo la prossima volta, avvia con", sub: "da un sottoagente",
+  why: { capability_not_delegated: "Questa esecuzione non aveva questo permesso", capability_explicitly_denied: "Il profilo lo vieta", resource_not_in_scope: "Permesso, ma non in questo posto",
+    guard_is_protected: "Tocca Morpheus stesso", task_authority_expired: "Il permesso era scaduto", run_grant_revoked: "Il permesso era stato revocato",
+    confirmation_unavailable: "Serve l'approvazione di una persona, e non si poteva chiedere a nessuno", capability_requires_confirmation: "Serve l'approvazione di una persona", guard_error: "Morpheus ha avuto un errore su questa chiamata, quindi l'ha bloccata" },
+};
+const lang = navigator.language.startsWith("it") ? "it" : "en", T = lang === "it" ? IT : EN;
+document.documentElement.lang = lang;
+document.title = T.title;
+
+const $ = id => document.getElementById(id);
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k in node ? node[k] = v : node.setAttribute(k, v);
+  node.append(...children.filter(c => c !== null));
+  return node;
+}
+const day = t => new Date(t * 1000).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const clock = iso => new Date(iso).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const span = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;
+const isStop = c => c.outcome !== "allow";
+
+// ── Judgements ──
+let memory = {};
+const judged = id => { try { return localStorage.getItem("morpheus:" + id); } catch { return memory[id] || null; } };
+function judge(id, value) {
+  try { value ? localStorage.setItem("morpheus:" + id, value) : localStorage.removeItem("morpheus:" + id); } catch { memory[id] = value; }
+}
+
+function drawTrial() {
+  $("made").textContent = [T.made(day(DATA.generated_at)), DATA.unreadable_runs ? T.badRuns(DATA.unreadable_runs) : ""].join(" ");
+  if (!DATA.runs.length) {
+    $("verdict").textContent = T.none;
+    $("tally").replaceChildren(T.start, " ", el("code", {}, 'morpheus run --objective "…" -- claude -p "…"'));
+    document.querySelector(".desk").hidden = true;
+    return;
+  }
+  const guarded = DATA.runs.filter(r => r.guarded), stops = guarded.flatMap(r => r.calls.filter(isStop)), marks = stops.map(c => judged(c.decision_id));
+  const right = marks.filter(m => m === "right").length, wrong = marks.filter(m => m === "wrong").length, open = stops.length - right - wrong;
+  $("verdict").textContent = !stops.length ? T.noStops : wrong > guarded.length ? T.bad : open ? T.toJudge(open) : right ? T.good : T.useless;
+  $("tally").textContent = T.tally(guarded.length, stops.length, right, wrong);
+}
+
+// ── Runs ──
+let run = DATA.runs.find(r => r.run_id === location.hash.slice(1)) || DATA.runs[0], tab = null, limit = 100;
+function drawRuns() {
+  $("runs").replaceChildren(...DATA.runs.map(r => {
+    const stops = r.calls.filter(isStop).length, total = Object.values(r.counts).reduce((a, b) => a + b, 0);
+    const b = el("button", { type: "button" }, el("strong", {}, r.objective || T.noGoal), el("span", { className: "soft" }, `${day(r.issued_at)}, ${r.agent || r.authority.task}`),
+      r.guarded ? el("span", {}, T.calls(total), stops ? ", " : "", stops ? el("b", { className: "stop" }, T.stopped(stops)) : "") : el("span", { className: "stop" }, T.unguarded));
+    b.setAttribute("aria-current", r === run);
+    b.onclick = () => { run = r; tab = null; limit = 100; try { history.replaceState(null, "", "#" + r.run_id); } catch {} drawRuns(); drawPermit(); $("permit").focus({ preventScroll: innerWidth > 832 }); };
+    return el("li", {}, b);
+  }));
+}
+
+// ── One run ──
+function strip(r) {
+  const from = r.issued_at, expiry = r.authority.expires_at, now = r.state === "active", to = now ? expiry : Math.min(r.revoked_at || expiry, expiry);
+  const x = c => (Math.min(1, Math.max(0, (Date.parse(c.at) / 1000 - from) / Math.max(to - from, 1))) * 996 + 2).toFixed(1);
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 1000 72"); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", T.strip(r.counts.allow || 0, r.calls.filter(isStop).length));
+  const lines = (test, top, height, color) => {
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", r.calls.filter(test).map(c => `M${x(c)} ${top}v${height}`).join("")); p.style.stroke = `var(${color})`; svg.append(p);
+  };
+  lines(c => !isStop(c) && !c.notable, 44, 28, "--pass"); lines(c => c.notable, 26, 46, "--look"); lines(isStop, 0, 72, "--stop");
+  const left = expiry - to, end = now ? T.until(day(expiry)) : left > 1 ? T.ended(day(to), span(left)) : T.endedLate(day(to));
+  return el("div", { className: "span" }, svg, el("div", { className: "ends soft" }, el("span", {}, T.began(day(from))), el("span", {}, end)));
+}
+
+function grantOf(r) {
+  const a = r.authority, dl = el("dl"), row = (name, list) => list && list.length && dl.append(el("dt", {}, name), el("dd", {}, el("code", {}, list.join("  "))));
+  row(T.allowed, a.allowed); row(T.asks, a.requires_confirmation); row(T.denied, a.denied); row(T.everywhere, a.resources);
+  for (const [c, list] of Object.entries(a.scopes || {})) row(T.only(c), list);
+  return el("details", {}, el("summary", {}, T.grant), dl);
+}
+
+// A resource is the agent's own text: offer it for pasting only when it is plain
+function option(c) {
+  const d = c.decisive, safe = v => /^[\w@.:\/+~][\w@.:\/+~-]*$/.test(v);
+  if (!d || !["capability_not_delegated", "resource_not_in_scope"].includes(c.reason) || /^(secrets|shell\.opaque|system)/.test(d.capability) || !safe(d.capability)) return null;
+  if (/^fs\.(write|delete)$/.test(d.capability)) return d.resource && safe(d.resource) ? `--folder ${d.resource.replace(/\/[^\/]*$/, "") || "/"}` : null;
+  if (!d.resource) return `--allow ${d.capability}`;
+  return safe(d.resource) ? `--allow ${d.capability}=${d.resource}` : null;
+}
+
+function callRow(c) {
+  const stop = isStop(c), act = stop ? c.decisive : c.actions.find(a => a.capability) || null, body = el("div");
+  const what = !act ? c.tool : act.capability + (act.resource ? " " + act.resource : "");
+  body.append(el("p", { className: "why " + (stop ? "stop" : c.notable ? "look" : "soft") }, stop ? (T.why[c.reason] || c.reason) + ": " : "",
+    el("code", { style: "display:inline;color:inherit" }, stop || !c.notable ? what : c.actions.map(a => a.capability + (a.resource ? " " + a.resource : "")).join(", ")), c.subagent_id ? ` (${T.sub})` : ""));
+  if (c.summary) body.append(el("code", {}, c.summary));
+  if (c.error) body.append(el("code", { className: "stop" }, c.error));
+  if (stop) {
+    const flag = option(c);
+    if (flag) body.append(el("p", { className: "next soft" }, T.next + " ", el("code", {}, flag)));
+    body.append(el("div", { className: "judge" }, ...["right", "wrong"].map(v => {
+      const b = el("button", { type: "button" }, T[v]), on = () => judged(c.decision_id) === v;
+      b.setAttribute("aria-pressed", on());
+      b.onclick = () => { judge(c.decision_id, on() ? null : v); for (const s of b.parentNode.children) s.setAttribute("aria-pressed", s === b && on()); drawTrial(); };
+      return b;
+    })));
+  }
+  return el("li", {}, el("time", { className: "soft", dateTime: c.at }, clock(c.at)), body);
+}
+
+function drawPermit() {
+  if (!run) return;
+  const r = run, sets = { Stop: r.calls.filter(isStop), Look: r.calls.filter(c => c.notable), All: r.calls };
+  tab = tab || (sets.Stop.length ? "Stop" : sets.Look.length ? "Look" : "All");
+  const rows = sets[tab], tabs = el("div", { className: "tabs" }, ...Object.keys(sets).map(k => {
+    const total = k === "All" ? r.calls.length + r.left_out : sets[k].length, b = el("button", { type: "button" }, `${T["tab" + k]} (${total})`);
+    b.setAttribute("aria-pressed", k === tab);
+    b.onclick = () => { tab = k; limit = 100; drawPermit(); document.querySelector(".tabs [aria-pressed=true]").focus(); };
+    return b;
+  }));
+  $("permit").replaceChildren(...[
+    el("h2", {}, r.objective || T.noGoal),
+    el("p", { className: "soft" }, `${T[r.state]}. `, el("code", {}, `${r.agent} ${r.cwd}  ${r.run_id}`)),
+    r.guarded ? null : el("p", { className: "alarm stop" }, T.unguarded),
+    r.unreadable_entries ? el("p", { className: "alarm stop" }, T.unreadable(r.unreadable_entries)) : null,
+    r.calls.length ? strip(r) : null, grantOf(r), tabs,
+    rows.length ? el("ul", { className: "calls" }, ...rows.slice(0, limit).map(callRow)) : el("p", { className: "soft", style: "margin-top:1rem" }, T["empty" + tab]),
+    rows.length > limit ? el("button", { type: "button", className: "more", onclick: () => { limit += 200; drawPermit(); } }, T.more(Math.min(200, rows.length - limit))) : null,
+    tab === "All" && r.left_out ? el("p", { className: "soft", style: "margin-top:1rem" }, T.leftOut(r.left_out)) : null,
+  ].filter(Boolean));
+}
+drawTrial(); drawRuns(); drawPermit();
+</script>
+</body>
+</html>

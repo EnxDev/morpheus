@@ -127,6 +127,15 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_view(args: argparse.Namespace) -> int:
+    from guard.view import show, write
+    path = write(RunStore(), args.out)
+    print(path)
+    if not args.no_open and not show(path):
+        print("morpheus: no browser found; open the file yourself", file=sys.stderr)
+    return 0
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     cwd = os.path.realpath(args.cwd or os.getcwd())
     actions = resolve("Bash", {"command": args.text}, cwd)
@@ -199,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run_id", nargs="?", default="")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_report)
+    p = sub.add_parser("view", help="every run on one page, opened in your browser")
+    p.add_argument("--out", metavar="FILE", help="where to write the page (default: next to the records)")
+    p.add_argument("--no-open", action="store_true", help="only write it and print its path")
+    p.set_defaults(fn=cmd_view)
     p = sub.add_parser("check", help="how one shell command would be judged; runs nothing")
     grant_options(p, ttl=False)
     p.add_argument("text")

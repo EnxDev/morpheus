@@ -40,6 +40,7 @@ morpheus run -- claude -p "…" --allowedTools "Bash Edit Write Read Agent"
 morpheus run -- codex exec -s danger-full-access "…"   # its default sandbox is read-only
 morpheus run -- opencode run --auto "…"
 morpheus report                       # what the last run did, and what was refused
+morpheus view                         # every run on one page, in your browser
 morpheus revoke --all                 # stop everything now
 ```
 
