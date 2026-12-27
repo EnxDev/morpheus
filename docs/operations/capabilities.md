@@ -7,7 +7,7 @@ The guard turns every tool call into one or more *actions*. An action is a capab
 | `fs.read` | Read or search files with a file tool | absolute path |
 | `fs.write` | Create or change a file: file tools, redirections, `tee`, `cp`, `mv` (source and destination), `sed -i`, `touch`, `mkdir`, `ln`, `chmod`, `chown`, `truncate`, `tar -x`, `unzip`, `rsync`, `curl -o`, `git clone X dir`, and any changing git command run in another folder with `-C` | absolute path |
 | `fs.delete` | `rm`, `rmdir`, `unlink`, `shred`, `find … -delete` | absolute path |
-| `secrets.read` | Any use of a credential file: private SSH keys, `.env` (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`, `.test` or `.ci`), cloud, npm, GitHub, Claude and Codex credential files, `.netrc`, `*.pem`; also commands that print a login token | absolute path, if any |
+| `secrets.read` | Any use of a credential file: private SSH keys, `.env` (not `.env.example`, `.sample`, `.template`, `.dist`, `.defaults`, `.test` or `.ci`), cloud, npm, GitHub, Claude and Codex credential files, `.netrc`, `*.pem`; an `rg --glob` that selects one, not one that leaves it out (`!…`); also commands that print a login token | absolute path, if any |
 | `git.commit` | Adds history: `commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `am`, `tag <name>`, `pull` | none |
 | `git.push` | Sends to a remote. Not with `--dry-run` | `remote/branch` when both are written out |
 | `git.push.force` | Push that can overwrite or delete remote history: `--force`, `-f`, `--force-with-lease`, `+ref`, `--mirror`, `--delete`, `:ref` | same |

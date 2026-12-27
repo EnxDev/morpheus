@@ -37,6 +37,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   which applies to every capability at once. Accepted by the REST grant
   endpoints too.
 
+### Fixed
+
+- **The guard refused harmless searches as `secrets.read`.** It read the
+  value of `rg --glob` as a file that is opened, and `**` as a pattern
+  that names `.env`. A filter that leaves files out (`!…`) no longer
+  counts, and a final `**` counts no more than `*` does. A filter that
+  selects a credential file is refused, now also before the search text
+  (`rg -g .env KEY`).
+
 ### Security
 
 - **A string where a grant expects a list became a wildcard.**

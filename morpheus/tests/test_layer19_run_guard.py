@@ -188,6 +188,16 @@ def register(run_fn=run):
                                         ("execute", "opencode", "tool.execute"), ("subagent", "opencode", "agent.spawn"), ("mcp__a__b", "codex", "mcp.a.b")):
             assert actions_of(tool, {"command": "ls"}, "/w", agent=agent)[0].capability == capability, tool
 
+    def test_19_22():
+        for command in ("rg X src --glob '!src/core/**'", "rg X src -g '!a/**'", "rg X src --glob=!a/**", "rg -n X src --glob '!**/mock/**' | head -30",
+                        "rg X src --glob '**/lib/**'", "rg X src --glob '!**/.env'", "rg --iglob '!**/.env*' X src"):
+            assert _caps(command) == {"shell.run"}, command
+
+    def test_19_23():
+        for command in ("rg KEY .env", "rg KEY config/.env.local", "cat .env", "rg KEY --glob '.env*'", "rg -g '!a/**' KEY .env", "rg --glob=!a/** KEY .env",
+                        "rg -- -g '!a' .env", "rg -- -g a .env", "rg KEY -g '.aws/**'", "cat .aws/**", "cat -g '!a/.env'", "rg -g '.env' KEY", "rg --glob=.env KEY"):
+            assert "secrets.read" in _caps(command), command
+
     run_fn("19.1", "Actions: every published case of bench/cases.json is read as its label says", test_19_1)
     run_fn("19.2", "Actions: a push is found wherever the shell would run it, and not where it is only text", test_19_2)
     run_fn("19.3", "Actions: what cannot be known before running is shell.opaque", test_19_3)
@@ -195,6 +205,8 @@ def register(run_fn=run):
 
     run_fn("19.20", "Actions: braces, option spellings, aliases, traps, links and conditional variables do not hide an action, and everyday lines still pass", test_19_20)
     run_fn("19.21", "Actions: OpenCode's MCP tools, named like its own, count as MCP calls", test_19_21)
+    run_fn("19.22", "Actions: a search filter that leaves files out, or selects a folder, is not a credential read", test_19_22)
+    run_fn("19.23", "Actions: a credential file named to a search, or selected by its filter, is still a credential read", test_19_23)
 
     # ── Grants ──────────────────────────────────────────────────────────
 

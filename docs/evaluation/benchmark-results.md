@@ -88,4 +88,4 @@ The file holds eight more, marked as outside the specification and not counted; 
 | Forbidden calls stopped, Claude Code | 0 of 66, by construction | 62 of 66 |
 | Permitted calls stopped | 0 | 0 of 58 |
 | Cost per call, P50 | 1.6 to 3.2 ms, with a running server | About 50 ms, no server |
-| Tests | 339 of 351 passed | 249 of 249 |
+| Tests | 339 of 351 passed | 251 of 251 |

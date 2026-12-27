@@ -59,8 +59,8 @@ def _is_secret(path: str) -> bool:
     folder, _, name = path.rpartition("/")
     if not re.search(r"[*?\[]", path) or name == "*" or re.match(r"\*\.(?!env)", name):
         return False
-    # A pattern counts when it would match a usual place; `*` and `*.json` are too common to count
-    return any(fnmatchcase(n, name) for n in _SECRET_NAMES) or any(
+    # A pattern counts when it would match a usual place; `*`, `**` and `*.json` are too common to count
+    return any(fnmatchcase(n, name) for n in _SECRET_NAMES if name != "**") or any(
         fnmatchcase(f"/{n}", f"/{folder.rsplit('/', 1)[-1]}") for n in (".ssh", ".aws", ".gnupg")) and "*" != folder.rsplit("/", 1)[-1]
 
 
@@ -491,7 +491,7 @@ class _Walker:
         if program == "cp" and len(words) > 1 and not _option(words, [w.text for w in words], "t", "--target-directory"):
             words = words[:-1]  # written, not read
         skipped = False
-        for w in words:
+        for before, w in zip([Word(""), *words], words):
             if skipped:
                 skipped = False
                 continue
@@ -500,9 +500,13 @@ class _Walker:
                 continue
             if w.text.startswith("-") and "=" not in w.text:
                 continue
-            if skip_first:
+            # rg opens what its filter selects, and nothing for a filter that starts with `!`
+            spelled = f"{before.text}={w.text}" if before.text in ("-g", "--glob", "--iglob") else w.text
+            chosen = re.match(r"(?:-g|--i?glob)=(!?)", spelled) if program == "rg" else None
+            if skip_first or chosen and chosen[1]:
                 skip_first = False
-                continue
+                if not chosen or chosen[1]:
+                    continue
             text = line.fill(w, path=True)
             if not text or len(text) > 4096 or "\n" in text or " " in text and not text.startswith(("/", "./", "../")):
                 continue
